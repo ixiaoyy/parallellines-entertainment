@@ -38,9 +38,10 @@ docker exec "$db" pg_isready -q -U synapse -d synapse -h 127.0.0.1
 mkdir -m 700 "$scratch/data"
 docker run --rm --network none \
   -e SYNAPSE_SERVER_NAME=matrix.pingxingxian.space -e SYNAPSE_REPORT_STATS=no \
+  -e UID="$(id -u)" -e GID="$(id -g)" \
   --volume "$scratch/data:/data" "$image" generate
 docker run --rm --network none \
-  --entrypoint python3 \
+  --entrypoint python3 -e FIXTURE_UID="$(id -u)" -e FIXTURE_GID="$(id -g)" \
   --volume "$scratch/data:/data" \
   --volume "$root/synapse-modules/tavern_account_provision.py:/tmp/provision.py:ro" \
   --volume "$root/config/synapse-tavern-account-provision.yaml:/tmp/provision.yaml:ro" \
@@ -79,9 +80,9 @@ shutil.copyfile("/tmp/provision.py", root / "tavern_account_provision.py")
 token_path = root / "tavern-account-provision-token"
 token_path.write_text(secrets.token_urlsafe(32) + "\n")
 token_path.chmod(0o600)
-os.chown(token_path, 991, 991)
+os.chown(token_path, int(os.environ["FIXTURE_UID"]), int(os.environ["FIXTURE_GID"]))
 '
-docker run -d --name "$syn" --network "$network" \
+docker run -d --name "$syn" --network "$network" -e UID="$(id -u)" -e GID="$(id -g)" \
   --volume "$scratch/data:/data" "$image" >/dev/null
 
 # Run all HTTP probes inside the isolated container: no host ports, proxy, external network or credentials.
@@ -144,6 +145,6 @@ PY
 actual=$(docker exec "$db" psql -XAt -U synapse -d synapse -v ON_ERROR_STOP=1 -c \
   "SELECT u.name || ':' || e.auth_provider || ':' || e.external_id
    FROM users u JOIN user_external_ids e ON e.user_id = u.name
-   WHERE u.name = '@pl_42:matrix.pingxingxian.space' AND NOT u.admin::boolean AND u.password_hash IS NULL")
+   WHERE u.name = '@pl_42:matrix.pingxingxian.space' AND u.admin = 0 AND u.password_hash IS NULL")
 [[ "$actual" == '@pl_42:matrix.pingxingxian.space:oidc-parallellines:42' ]]
 echo "Native PostgreSQL user and exact provider binding are present exactly once; no admin or password"
