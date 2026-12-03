@@ -38,6 +38,8 @@ INTENTS = f"{NEW_API}/api/tavern-flux/intents"
 ONE_CLICK_INTENT = f"{INTENTS}/invite"
 MODEL_OPTIONS = f"{INTENTS}/model-options"
 SET_MODEL = f"{INTENTS}/set-model"
+OUTPUT_LIMIT = f"{INTENTS}/output-limit"
+OUTPUT_LIMITS = (384, 1920, 7680)
 AUTHORIZATION_PAGE = f"{NEW_API}/tavern-flux/authorize?intent_id="
 OIDC_PROVIDER = "oidc-parallellines"
 FLUX_ROLE = "flux-the-cat"
@@ -229,7 +231,7 @@ class FluxGateway:
             reject(404, "M_TAVERN_FLUX_INTENT_NOT_FOUND")
         if status == 429:
             reject(429, "M_LIMIT_EXCEEDED")
-        if url in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL) and isinstance(value, dict):
+        if url in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL, OUTPUT_LIMIT) and isinstance(value, dict):
             # 只映射固定签发入口的约定错误；不把上游内容或钱包信息交给浏览器。
             code = value.get("error")
             if status == 400 and code == "flux_invalid_quota_limit":
@@ -260,7 +262,7 @@ class FluxGateway:
         # 即使上游返回错误也消费有界正文；仅确认和模型接口解释约定失败码。
         await read_body_with_max_size(response, buffer, MAX_GATEWAY_BYTES)
         if response.code not in (200, 201) and (
-            url not in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL) or response.code not in (400, 403, 409)
+            url not in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL, OUTPUT_LIMIT) or response.code not in (400, 403, 409)
         ):
             return response.code, None
         content_type = response.headers.getRawHeaders(b"Content-Type", [])
@@ -311,7 +313,7 @@ class TavernFlux:
         self.finishing_rooms = set()
         self.issuing_invites = set()
         api.register_web_resource(f"{ROUTE}/roles", InviteResource(self, f"{ROUTE}/roles", "roles_catalog"))
-        for action in ("prepare", "finish", "invite", "model_options", "set_model"):
+        for action in ("prepare", "finish", "invite", "model_options", "set_model", "output_limit"):
             path = f"{ROUTE}/{action.replace('_', '-')}"
             # 复用固定 Element Origin、Matrix bearer、有界 JSON 及 no-store 处理。
             api.register_web_resource(path, InviteResource(self, path, action))
@@ -405,6 +407,47 @@ class TavernFlux:
                 unavailable()
             ids.add(option["id"])
         if current and not editable and current not in ids:
+            unavailable()
+        return value
+
+    async def output_limit(self, actor, body):
+        """房主可降低单次上限；提高必须由原付款人本人提交，由网关再次核对钱包归属。"""
+        keys = set(body) - {"role_id"}
+        update = keys == {"room_id", "expected_max_output_tokens", "max_output_tokens"}
+        room_id = body.get("room_id")
+        if (keys != {"room_id"} and not update) or not room_id_valid(room_id):
+            reject(400, "M_INVALID_PARAM")
+        settings = {}
+        if update:
+            for key in ("expected_max_output_tokens", "max_output_tokens"):
+                num = body[key]
+                if type(num) is not int or num not in OUTPUT_LIMITS:
+                    reject(400, "M_INVALID_PARAM")
+                settings[key] = num
+        role = requested_role(body, self.roles)
+        target = self.roles[role]
+        events = await self.room_events(room_id, actor, target)
+        creator = events.get((EventTypes.Create, ""))
+        member = events.get((EventTypes.Member, actor))
+        bot = events.get((EventTypes.Member, target))
+        if (not private_encrypted_chat(events) or member is None or member.content.get("membership") != Membership.JOIN
+                or bot is None or bot.content.get("membership") not in (Membership.INVITE, Membership.JOIN)):
+            forbidden()
+        # 只相信 Synapse 返回的建房事件；前端不能声明房主身份。
+        owner = creator is not None and creator.sender == actor
+        if not owner:
+            invite = await self.last_invite(bot, room_id, target)
+            intent = invite.content.get(MARKER) if invite is not None else None
+            if not isinstance(intent, str) or not INTENT.fullmatch(intent) or not self.matches_invite(invite, actor, room_id, intent, target):
+                forbidden()
+        value = await self.gateway.request("POST", OUTPUT_LIMIT, {
+            "room_id": room_id, "inviter_mxid": actor, "subject": await self.subject(actor),
+            "room_owner": owner, **settings, **gateway_role(role),
+        })
+        current = value.get("max_output_tokens")
+        if (set(value) != {"max_output_tokens", "can_raise"} or type(current) is not int
+                or current not in OUTPUT_LIMITS or type(value["can_raise"]) is not bool
+                or update and current != settings["max_output_tokens"]):
             unavailable()
         return value
 

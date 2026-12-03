@@ -128,6 +128,22 @@ class FakeGateway:
 
     async def request(self, method, url, body=None):
         self.calls.append((method, url, body))
+        if method == "POST" and url == flux.OUTPUT_LIMIT:
+            role = body.get("role_id", flux.FLUX_ROLE)
+            grant = next((x for x in self.intents.values() if x["room_id"] == body["room_id"]
+                          and x["status"] == "active" and x.get("role_id", flux.FLUX_ROLE) == role), None)
+            if grant is None:
+                flux.state_changed()
+            payer = grant["inviter_mxid"] == body["inviter_mxid"] and grant["subject"] == body["subject"]
+            current = grant.get("max_output_tokens", 384)
+            if "max_output_tokens" in body:
+                requested = body["max_output_tokens"]
+                if body["expected_max_output_tokens"] != current:
+                    flux.state_changed()
+                if requested > current and not payer:
+                    flux.forbidden()
+                current = grant["max_output_tokens"] = requested
+            return {"max_output_tokens": current, "can_raise": payer}
         if method == "POST" and url in (flux.MODEL_OPTIONS, flux.SET_MODEL):
             role = body.get("role_id", flux.FLUX_ROLE)
             grant = next((x for x in self.intents.values() if x["room_id"] == body["room_id"] and x["status"] == "active"
@@ -207,6 +223,38 @@ class FluxContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await options(BOB, "sakana"))["can_edit"])
         with self.assertRaises(invites.InviteError):
             await self.module.finish(BOB, {"room_id": ROOM_A, "intent_id": second["intent_id"]})
+
+    async def test_output_limit_for_room_owner_and_separate_payer(self):
+        room = self.module.api.rooms[ROOM_A]
+        room[(flux.EventTypes.Member, BOB)] = event(flux.EventTypes.Member, ROOM_A, BOB, membership="join")
+        room[(flux.EventTypes.PowerLevels, "")] = event(flux.EventTypes.PowerLevels, ROOM_A, invite=50,
+                                                       **{ALICE: 50, BOB: 50})
+        await self.module.invite(ALICE, {**self.invite_body(ROOM_A), "model_id": LUNA})
+        await self.module.invite(BOB, {**self.invite_body(ROOM_A, limit=20000), "role_id": "sakana", "model_id": TERRA})
+        scope = {"room_id": ROOM_A, "role_id": "sakana"}
+        self.assertEqual(await self.module.output_limit(ALICE, scope), {"max_output_tokens": 384, "can_raise": False})
+        self.assertTrue(self.module.gateway.calls[-1][2]["room_owner"])
+        request_20 = {**scope, "expected_max_output_tokens": 384, "max_output_tokens": 7680}
+        with self.assertRaises(invites.InviteError) as denied:
+            await self.module.output_limit(ALICE, request_20)
+        self.assertEqual(denied.exception.status, 403)
+        self.assertEqual(await self.module.output_limit(BOB, request_20), {"max_output_tokens": 7680, "can_raise": True})
+        self.assertFalse(self.module.gateway.calls[-1][2]["room_owner"])
+        self.assertEqual(await self.module.output_limit(ALICE, {**scope, "expected_max_output_tokens": 7680,
+                                                                "max_output_tokens": 1920}),
+                         {"max_output_tokens": 1920, "can_raise": False})
+        self.assertEqual(await self.module.output_limit(ALICE, {"room_id": ROOM_A}),
+                         {"max_output_tokens": 384, "can_raise": True})
+        seen = len(self.module.gateway.calls)
+        for bogus in ({**scope, "room_owner": True}, {**request_20, "max_output_tokens": 10240}):
+            with self.assertRaises(invites.InviteError) as malformed:
+                await self.module.output_limit(BOB, bogus)
+            self.assertEqual(malformed.exception.status, 400)
+        del room[(flux.EventTypes.Member, BOB)]
+        with self.assertRaises(invites.InviteError) as left:
+            await self.module.output_limit(BOB, scope)
+        self.assertEqual(left.exception.status, 403)
+        self.assertEqual(len(self.module.gateway.calls), seen)
 
     async def test_paid_role_proof_is_bound_to_exact_target_and_rejects_invalid_role(self):
         first, second = flux.FLUX, flux.ROLES["sakana"]
