@@ -1,0 +1,25 @@
+name: Tavern account provisioning integration
+
+on:
+  push:
+    branches: [feat/tavern-account-provision]
+    paths:
+      - ".github/workflows/tavern-provision-integration.yml"
+      - "config/synapse-tavern-account-provision.yaml"
+      - "deploy/tavern-account-provision.py"
+      - "synapse-modules/tavern_account_provision.py"
+      - "synapse-modules/tests/integration/tavern-account-provision.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise pinned Synapse and PostgreSQL with synthetic subjects
+        run: bash synapse-modules/tests/integration/tavern-account-provision.sh
