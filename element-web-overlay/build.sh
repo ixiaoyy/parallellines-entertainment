@@ -18,4 +18,5 @@ node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if
 python3 -B "$overlay/apply.py" "$source" --apply
 VERSION=1.12.35 pnpm --dir apps/web build
 [[ -s apps/web/webapp/index.html && -d apps/web/webapp/bundles ]]
+python3 -B "$overlay/check-static-cohort.py" apps/web/webapp/index.html
 printf 'Review the static release output: %s/apps/web/webapp\n' "$source"
