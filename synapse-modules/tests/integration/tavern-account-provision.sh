@@ -85,6 +85,10 @@ os.chown(token_path, int(os.environ["FIXTURE_UID"]), int(os.environ["FIXTURE_GID
 docker run -d --name "$syn" --network "$network" -e UID="$(id -u)" -e GID="$(id -g)" \
   --volume "$scratch/data:/data" "$image" >/dev/null
 
+# Use the same pinned Python/PyYAML to run installer contracts with source mounted read-only.
+docker run --rm --network none --entrypoint python3 --volume "$root:/src:ro" --workdir /src \
+  "$image" -B -m unittest discover -s synapse-modules/tests -p 'test_tavern_account*.py'
+
 # Run all HTTP probes inside the isolated container: no host ports, proxy, external network or credentials.
 docker exec -i "$syn" python3 - <<'PY'
 import json

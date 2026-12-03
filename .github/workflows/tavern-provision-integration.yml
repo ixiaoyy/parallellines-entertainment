@@ -7,6 +7,8 @@ on:
       - ".github/workflows/tavern-provision-integration.yml"
       - "config/synapse-tavern-account-provision.yaml"
       - "deploy/tavern-account-provision.py"
+      - "deploy/install-tavern-account-provision.py"
+      - "synapse-modules/tests/test_tavern_account*.py"
       - "synapse-modules/tavern_account_provision.py"
       - "synapse-modules/tests/integration/tavern-account-provision.sh"
 

@@ -26,13 +26,28 @@ subject, not a nickname, email, password, credential or room information.
 
 ## Private installation contract
 
-After separate deployment review, copy the exact module source to the existing
-Synapse module directory and merge the supplied entry into Synapse's existing
-`modules` list (do not replace other entries). The sole extra deployment file is
-a different random 32-byte base64url service token (43 characters, optional LF),
-owned by the Synapse process with mode `0600`, at
-`/data/tavern-account-provision-token` in the container. The Linux host CLI is
-run by the authorized local operator and reads that mounted file directly.
+Use the exact reviewed source tree on the authorized Linux host. Never edit
+homeserver.yaml directly: preparation hashes, main-login after images, and the
+active Flux layer must close. Run from the reviewed source tree:
+
+```sh
+sudo python3 -B deploy/install-tavern-account-provision.py check
+sudo python3 -B deploy/install-tavern-account-provision.py apply
+sudo python3 -B deploy/install-tavern-account-provision.py rollback
+```
+
+The first command only checks the known receipt and the closed public route.
+Apply stages an immutable module, issues its own random 32-byte base64url
+service token in the mounted private directory, validates the candidate config
+in the same image, appends exactly one module, and updates the registered
+after-images under the existing main-login lock. It restarts only the same
+Synapse container and verifies native/public health and private preview.
+Rollback changes configuration only, inverts this layer before any previous
+Flux/Invite/Main login restore, and preserves user accounts, devices, and all
+messages. If a write or restart is interrupted, resume apply or roll back with
+the same verified checkout; do not run an older installer or recovery-program
+upgrade until this projection layer has been rolled back. The Linux CLI reads
+the token directly from its private mounted file; no credential is printed.
 
 Confirm the loopback listener for this dedicated service remains
 `127.0.0.1:13102`; the route is
