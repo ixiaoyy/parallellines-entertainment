@@ -1,0 +1,47 @@
+name: Build Tavern Element overlay
+
+on:
+  push:
+    paths:
+      - 'element-web-overlay/**'
+      - '.github/workflows/element-overlay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: element-hq/element-web
+          ref: 7001d81efc9ff634e29494d714a986cd514aff74
+          path: upstream-element
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '12.14.0'
+          package_json_file: upstream-element/package.json
+          run_install: false
+      - name: Install pinned upstream dependencies
+        working-directory: upstream-element
+        run: pnpm install --frozen-lockfile
+      - name: Build reviewable Element assets
+        run: bash element-web-overlay/build.sh upstream-element
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tavern-element-web
+          path: |
+            upstream-element/apps/web/webapp/
+            !upstream-element/apps/web/webapp/**/*.map
+          if-no-files-found: error
+          retention-days: 2

@@ -9,7 +9,9 @@ import { getCurrentLanguage } from "../../languageHandler";
 import { isTavernClient } from "./RoomInvites";
 
 export const TAVERN_SITE_LINKS = [
-    { id: "main", href: "https://pingxingxian.space/", zh: "返回主站", en: "Main Site" },
+    { id: "tools", href: "https://tools.pingxingxian.space/", zh: "工具", en: "Tools" },
+    { id: "games", href: "https://games.pingxingxian.space/", zh: "游戏", en: "Games" },
+    { id: "forum", href: "https://forum.pingxingxian.space/", zh: "圈子", en: "Community" },
     { id: "chat", href: "https://chat.pingxingxian.space/", zh: "AI 聊天", en: "AI Chat" },
     { id: "wallet", href: "https://api.pingxingxian.space/", zh: "额度钱包", en: "API Wallet" },
 ] as const;
@@ -30,8 +32,9 @@ export function TavernSiteLinks({
 
     if (!isTavernClient(client)) return null;
 
-    const title = translated("平行线", "ParallelLines");
-    const menuLabel = translated("平行线站点导航", "ParallelLines navigation");
+    const homeLabel = translated("返回主站", "Back to main site");
+    const title = translated("项目友链", "Project links");
+    const menuLabel = title;
 
     let contextMenu: JSX.Element | undefined;
     if (menuDisplayed && handle.current) {
@@ -75,7 +78,9 @@ export function TavernSiteLinks({
             data-testid="tavern-site-links-button"
         >
             <>
-                <HomeSolidIcon />
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path strokeLinecap="round" d="M10 13a4 4 0 0 0 5.66 0l3-3A4 4 0 0 0 13 4.34l-1.7 1.7m2.7 4.96a4 4 0 0 0-5.66 0l-3 3A4 4 0 1 0 11 19.66l1.7-1.7" />
+                </svg>
                 {!isPanelCollapsed && (
                     <Text className="mx_QuickSettingsButton_label" as="span" size="md" title={title}>
                         {title}
@@ -95,6 +100,21 @@ export function TavernSiteLinks({
 
     return (
         <>
+            <a
+                href="https://pingxingxian.space/"
+                className={classNames("mx_QuickSettingsButton", { expanded: !isPanelCollapsed })}
+                aria-label={homeLabel}
+                title={homeLabel}
+                data-testid="tavern-site-link-main"
+                style={{ color: "inherit", textDecoration: "none" }}
+            >
+                <HomeSolidIcon aria-hidden="true" />
+                {!isPanelCollapsed && (
+                    <Text className="mx_QuickSettingsButton_label" as="span" size="md">
+                        {homeLabel}
+                    </Text>
+                )}
+            </a>
             {button}
             {contextMenu}
         </>
