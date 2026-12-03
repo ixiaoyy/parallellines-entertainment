@@ -1,0 +1,6 @@
+# Opt-in candidate: merge into existing modules, never replace existing settings.
+# Do not add the private route to the public Matrix gateway.
+modules:
+  - module: data.tavern_account_provision.TavernAccountProvision
+    config:
+      single_process: true
