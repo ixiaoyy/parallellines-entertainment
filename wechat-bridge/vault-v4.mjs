@@ -1,0 +1,33 @@
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+const aad=Buffer.from('pingx-wechat-binding-v4');
+
+export function bindingVault(file,key) {
+  if(!Buffer.isBuffer(key)||key.length!==32)throw Error('Invalid binding vault key');
+  return {
+    load(){
+      let value;
+      try{value=readFileSync(file,'utf8');}
+      catch(e){if(e.code==='ENOENT')return [];throw e;}
+      const packet=JSON.parse(value);
+      if(packet.v!==1)throw Error('Unsupported binding vault');
+      const d=createDecipheriv('aes-256-gcm',key,Buffer.from(packet.iv,'base64'));
+      d.setAAD(aad); d.setAuthTag(Buffer.from(packet.tag,'base64'));
+      const raw=Buffer.concat([d.update(Buffer.from(packet.data,'base64')),d.final()]);
+      try{
+        const rows=JSON.parse(raw.toString('utf8'));
+        if(!Array.isArray(rows))throw Error('Invalid binding vault');
+        return rows;
+      } finally {raw.fill(0);}
+    },
+    save(rows){
+      const iv=randomBytes(12), c=createCipheriv('aes-256-gcm',key,iv);
+      c.setAAD(aad);
+      const data=Buffer.concat([c.update(JSON.stringify(rows)),c.final()]);
+      const packet={v:1,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')};
+      const tmp=file+'.'+randomUUID();
+      writeFileSync(tmp,JSON.stringify(packet),{mode:0o600,flag:'wx',flush:true});
+      try{renameSync(tmp,file);}catch(e){unlinkSync(tmp);throw e;}
+    }
+  };
+}

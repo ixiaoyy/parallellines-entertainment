@@ -1,0 +1,1 @@
+{"name":"pingx-wechat-binding-preview","version":"0.1.0","private":true,"engines":{"node":">=22.10"},"scripts":{"start":"node run-v4.mjs","test":"node --test *.test.mjs"},"dependencies":{"qrcode":"1.5.4"}}

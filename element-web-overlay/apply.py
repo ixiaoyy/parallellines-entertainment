@@ -418,14 +418,16 @@ def room_header(source):
         data,
         'import { SDKContext } from "../../../../contexts/SDKContext.ts";',
         'import { SDKContext } from "../../../../contexts/SDKContext.ts";\n'
-        'import { TavernPaidRoleRoomModelButtons } from "../../../../utils/tavern-invite/FluxFunding";',
+        'import { TavernPaidRoleRoomModelButtons } from "../../../../utils/tavern-invite/FluxFunding";\n'
+        'import { TavernWechatBinding } from "../../../../utils/tavern-invite/WechatBinding";',
         relative,
     )
     data = replace_once(
         data,
         '            {extraButtons}\n',
         '            {extraButtons}\n'
-        '            {sdkContext.client && <TavernPaidRoleRoomModelButtons client={sdkContext.client} room={room} />}\n',
+        '            {sdkContext.client && <TavernPaidRoleRoomModelButtons client={sdkContext.client} room={room} />}\n'
+        '            {sdkContext.client && <TavernWechatBinding client={sdkContext.client} roomId={room.roomId} />}\n',
         relative,
     )
     return relative, data
@@ -504,7 +506,7 @@ def plan(source):
                          role_profile_header(source), space_panel(source)])
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_text(encoding="utf-8")
                  for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
-                              "SakanaRoomContext.tsx")}
+                              "SakanaRoomContext.tsx", "WechatBinding.tsx")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
     room_style = Path("apps/web/res/css/views/rooms/_TavernRoom.pcss")
     style_target = source / room_style
