@@ -1,0 +1,25 @@
+--- a/tavern_flux.py
++++ b/tavern_flux.py
+@@ -580,7 +580,8 @@
+ 
+ async def _renew_confirm(self, inviter, body):
+     room, expected = body.get("room_id"), body.get("expected_expires_at")
+-    if (set(body) - {"role_id"} != {"room_id", "expected_expires_at"} or not room_id_valid(room)
++    if (set(body) - {"role_id"} != {"room_id", "expected_expires_at", "indefinite"} or not room_id_valid(room)
++            or body.get("indefinite") is not True
+             or type(expected) is not int or not 0 < expected <= MAX_SAFE_INTEGER):
+         reject(400, "M_INVALID_PARAM")
+     role = requested_role(body, self.roles)
+@@ -590,10 +591,10 @@
+         state_changed()
+     result = await self.gateway.request("POST", _RENEW_GATEWAY, {
+         "room_id": room, "inviter_mxid": inviter, "subject": await self.subject(inviter),
+-        "invite_event_id": proof, "expected_expires_at": expected, **gateway_role(role),
++        "invite_event_id": proof, "expected_expires_at": expected, "indefinite": True, **gateway_role(role),
+     })
+     expires = result.get("expires_at")
+-    if set(result) != {"expires_at"} or type(expires) is not int or not expected < expires <= MAX_SAFE_INTEGER:
++    if set(result) != {"expires_at"} or type(expires) is not int or expires != 0:
+         unavailable()
+     return result
+ 

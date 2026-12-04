@@ -433,7 +433,8 @@ class TavernFlux:
     async def renew(self, inviter, body):
         """只接受当前原邀请人显式续期；真实邀请事件由服务器核验，不相信浏览器传入的事件。"""
         room_id, expected = body.get("room_id"), body.get("expected_expires_at")
-        if (set(body) - {"role_id"} != {"room_id", "expected_expires_at"} or not room_id_valid(room_id)
+        if (set(body) - {"role_id"} != {"room_id", "expected_expires_at", "indefinite"} or not room_id_valid(room_id)
+                or body.get("indefinite") is not True
                 or type(expected) is not int or not 0 < expected <= MAX_SAFE_INTEGER):
             reject(400, "M_INVALID_PARAM")
         role = requested_role(body, self.roles)
@@ -442,10 +443,10 @@ class TavernFlux:
             state_changed()
         value = await self.gateway.request("POST", RENEW_GRANT, {
             "room_id": room_id, "inviter_mxid": inviter, "subject": await self.subject(inviter),
-            "invite_event_id": invite_event, "expected_expires_at": expected, **gateway_role(role),
+            "invite_event_id": invite_event, "expected_expires_at": expected, "indefinite": True, **gateway_role(role),
         })
         expires = value.get("expires_at")
-        if set(value) != {"expires_at"} or type(expires) is not int or not expected < expires <= MAX_SAFE_INTEGER:
+        if set(value) != {"expires_at"} or type(expires) is not int or expires != 0:
             unavailable()
         return value
 

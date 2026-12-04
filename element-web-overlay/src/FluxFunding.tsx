@@ -81,8 +81,8 @@ function currentClient(client: MatrixClient): boolean {
 function fluxRequest<T>(
     client: MatrixClient,
     role: PaidTavernRole,
-    action: "invite" | "model-options" | "set-model" | "renew",
-    body: Record<string, string | number>,
+    action: "invite" | "model-options" | "set-model" | "renew" | "output-limit",
+    body: Record<string, string | number | boolean>,
     abortSignal: AbortSignal,
 ): Promise<T> {
     if (!currentClient(client)) return Promise.reject(new Error("flux_wrong_client"));
@@ -246,6 +246,8 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
     return (
         <section aria-label={role.name} aria-busy={busy}>
             <p>{translated(role.inviteNoticeZh, role.inviteNoticeEn)}</p>
+            <p>{translated("启用后授权不会自动到期；机器人后续调用仍使用你的钱包和已设置的金额上限。",
+                           "Once active, authorization does not expire automatically. Future calls still use your wallet and the spending limit you set.")}</p>
             {models
                 ? <FluxModelPicker data={models} modelId={modelId} disabled={busy || disabled}
                       onChange={(id) => { setChoice(id); setStatus(""); }} />
@@ -291,28 +293,152 @@ function TavernPaidRoleRoomModelButton({ client, room, role }: {
         room.getJoinRule() === JoinRule.Invite && room.hasEncryptionStateEvent() &&
         (membership === KnownMembership.Invite || membership === KnownMembership.Join);
     const { data, reload } = useFluxModelOptions(client, role, room.roomId, eligible, membership);
+    const output = useFluxOutputLimit(client, role, room.roomId, eligible);
     useEffect(() => {
         if (!eligible) return;
         // 钱包激活可能晚于成员事件；成功回执只刷新当前房间的对应角色。
         const invited = (event: Event): void => {
-            if (event instanceof CustomEvent && event.detail?.roomId === room.roomId && event.detail?.roleId === role.id) reload();
+            if (event instanceof CustomEvent && event.detail?.roomId === room.roomId && event.detail?.roleId === role.id) {
+                reload();
+                output.reload();
+            }
         };
         window.addEventListener(PAID_ROLE_INVITED, invited);
         return () => window.removeEventListener(PAID_ROLE_INVITED, invited);
-    }, [eligible, reload, role.id, room.roomId]);
-    if (!eligible || (!data?.can_edit && !data?.renewable_expires_at)) return null;
+    }, [eligible, reload, output.reload, role.id, room.roomId]);
+    if (!eligible || (!data?.can_edit && !data?.renewable_expires_at && !output.data)) return null;
 
     const open = (): void => {
         // 每次打开重新读取当前房的选择；关闭后再确认入口权限，覆盖并发撤销/过期。
         const dialog = Modal.createDialog(TavernPaidRoleRoomModelDialog, { client, role, roomId: room.roomId });
-        void dialog.finished.then(reload);
+        void dialog.finished.then(() => { reload(); output.reload(); });
     };
     return (
-        <AccessibleButton kind="secondary" element="button" type="button" onClick={open}>
-            {data?.renewable_expires_at
-                ? translated(`重新授权 ${role.shortName}`, `Renew ${role.shortName} authorization`)
-                : translated(`${role.shortName} 模型`, `${role.shortName} model`)}
-        </AccessibleButton>
+        <>
+            {(data?.can_edit || data?.renewable_expires_at) && <AccessibleButton kind="secondary" element="button" type="button" onClick={open}>
+                {data?.renewable_expires_at
+                      ? translated(`重新授权 ${role.shortName}`, `Renew ${role.shortName} authorization`)
+                      : translated(`${role.shortName} 模型`, `${role.shortName} model`)}
+            </AccessibleButton>}
+            {output.data && <AccessibleButton kind="secondary" element="button" type="button" onClick={() => {
+                const dialog = Modal.createDialog(TavernPaidRoleOutputLimitDialog, { client, role, roomId: room.roomId });
+                void dialog.finished.then(output.reload);
+            }}>
+                {translated(`${role.shortName} 输出上限`, `${role.shortName} output limit`)}
+            </AccessibleButton>}
+        </>
+    );
+}
+
+type OutputLimit = { max_output_tokens: number; can_raise: boolean };
+const OUTPUT_LIMITS = [{ scale: 1, tokens: 384 }, { scale: 5, tokens: 1920 }, { scale: 20, tokens: 7680 }];
+
+function isOutputLimit(value: unknown): value is OutputLimit {
+    return typeof value === "object" && value !== null && "max_output_tokens" in value && "can_raise" in value &&
+        OUTPUT_LIMITS.some(({ tokens }) => tokens === value.max_output_tokens) && typeof value.can_raise === "boolean";
+}
+
+/** 角色按钮和弹窗分别核对服务端权限；旧房间、角色或会话的结果不会复用。 */
+function useFluxOutputLimit(client: MatrixClient, role: PaidTavernRole, roomId: string, enabled: boolean) {
+    const [version, setVersion] = useState(0);
+    const reload = useCallback(() => setVersion((value) => value + 1), []);
+    const [result, setResult] = useState<{ client: MatrixClient; role: PaidTavernRole; roomId: string;
+        version: number; data?: OutputLimit; error?: unknown }>();
+    useEffect(() => {
+        if (!enabled) return;
+        const controller = new AbortController();
+        void fluxRequest<unknown>(client, role, "output-limit", { room_id: roomId }, controller.signal).then((data) => {
+            if (!isOutputLimit(data)) throw new Error("flux_invalid_output_limit");
+            if (!controller.signal.aborted && currentClient(client)) setResult({ client, role, roomId, version, data });
+        }).catch((error) => {
+            if (!controller.signal.aborted && currentClient(client)) setResult({ client, role, roomId, version, error });
+        });
+        return () => controller.abort();
+    }, [client, role, roomId, enabled, version]);
+    const current = enabled && result?.client === client && result.role === role && result.roomId === roomId &&
+        result.version === version ? result : undefined;
+    return { data: current?.data, error: current?.error, reload };
+}
+
+/** 倍数以旧默认 384 为基准；仅本房间的当前角色会修改，付款人须亲自确认提高。 */
+function TavernPaidRoleOutputLimitDialog({ client, role, roomId, onFinished }: {
+    client: MatrixClient;
+    role: PaidTavernRole;
+    roomId: string;
+    onFinished: () => void;
+}): JSX.Element {
+    const { data, error, reload } = useFluxOutputLimit(client, role, roomId, true);
+    const [choice, setChoice] = useState<number | null>(null);
+    const [status, setStatus] = useState("");
+    const [busy, setBusy] = useState(false);
+    const inFlight = useRef<AbortController | undefined>(undefined);
+    useEffect(() => () => inFlight.current?.abort(), []);
+    const canSave = data !== undefined && choice !== null && choice !== data.max_output_tokens &&
+        (data.can_raise || choice < data.max_output_tokens);
+
+    const save = async (): Promise<void> => {
+        if (!data || choice === null || !canSave || inFlight.current || !currentClient(client)) return;
+        const controller = new AbortController();
+        inFlight.current = controller;
+        setBusy(true);
+        setStatus("");
+        try {
+            // 同时提交看到的旧值，避免覆盖另一个已确认的改动。
+            const result = await fluxRequest<unknown>(client, role, "output-limit", {
+                room_id: roomId, max_output_tokens: choice, expected_max_output_tokens: data.max_output_tokens,
+            }, controller.signal);
+            if (controller.signal.aborted || !currentClient(client)) return;
+            if (!isOutputLimit(result) || result.max_output_tokens !== choice) throw new Error("flux_invalid_output_limit");
+            onFinished();
+        } catch (issue) {
+            if (controller.signal.aborted || !currentClient(client)) return;
+            setChoice(null);
+            reload();
+            switch (errorCode(issue)) {
+                case "M_TAVERN_FLUX_STATE_CHANGED":
+                    setStatus(translated("角色上限或授权已变化，请核对后重选。", "The limit or authorization changed. Review it before choosing again."));
+                    break;
+                case "M_TAVERN_FLUX_MODEL_UNAVAILABLE":
+                    setStatus(translated("当前模型无法按所选上限核价。", "The selected limit could not be priced for this model."));
+                    break;
+                case "M_TAVERN_FLUX_FORBIDDEN":
+                    setStatus(translated("提高上限需要由当前付款人确认。", "The current payer must approve a higher limit."));
+                    break;
+                default:
+                    setStatus(translated("未能确认保存结果，已重新读取当前上限。", "Could not confirm the change. The current limit is being reloaded."));
+            }
+        } finally {
+            inFlight.current = undefined;
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    };
+
+    return (
+        <BaseDialog title={translated(`${role.shortName} 输出上限`, `${role.shortName} output limit`)} onFinished={onFinished}>
+            {data ? <>
+                <p>{translated("单次输出包含模型推理和正文。提高上限可能增加单次预留额度，房间金额上限不变。",
+                               "Each response includes reasoning and visible text. A higher limit may reserve more wallet credit per request; the room budget is unchanged.")}</p>
+                {!data.can_raise && <p>{translated("你可以降低上限；提高上限请由付款人操作。", "You can lower the limit. Ask the payer to raise it.")}</p>}
+                <label>
+                    {translated("单次输出上限", "Per-request output limit")}{" "}
+                    <select value={choice ?? data.max_output_tokens} disabled={busy} onChange={(event) => {
+                        setChoice(Number(event.target.value));
+                        setStatus("");
+                    }}>
+                        {OUTPUT_LIMITS.map(({ scale, tokens }) => (
+                            <option key={tokens} value={tokens} disabled={!data.can_raise && tokens > data.max_output_tokens}>
+                                {scale === 1 ? translated("x1 · 默认（384）", "x1 · Default (384)") : `x${scale} (${tokens.toLocaleString()})`}
+                            </option>
+                        ))}
+                    </select>
+                </label>{" "}
+                <AccessibleButton kind="primary" element="button" type="button" disabled={busy || !canSave} onClick={save}>
+                    {translated("保存上限", "Save limit")}
+                </AccessibleButton>
+            </> : <p role="status">{error ? translated("暂时无法读取角色上限。", "The current limit is unavailable.") :
+                translated("正在读取角色上限…", "Loading the current limit…")}</p>}
+            {status && <p role="status">{status}</p>}
+        </BaseDialog>
     );
 }
 
@@ -340,14 +466,14 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
         setStatus("");
         try {
             const result = await fluxRequest<{ expires_at?: number }>(client, role, "renew", {
-                room_id: roomId, expected_expires_at: expected,
+                room_id: roomId, expected_expires_at: expected, indefinite: true,
             }, controller.signal);
             if (controller.signal.aborted || !currentClient(client)) return;
-            if (!result.expires_at || !Number.isSafeInteger(result.expires_at) || result.expires_at <= expected) {
+            if (result.expires_at !== 0) {
                 throw new Error("flux_invalid_renewal");
             }
             reload();
-            setStatus(translated("已续期 24 小时。", "Authorization renewed for 24 hours."));
+            setStatus(translated("已重新授权，不会自动到期。", "Authorization renewed with no automatic expiry."));
         } catch {
             if (controller.signal.aborted || !currentClient(client)) return;
             reload();
@@ -409,8 +535,8 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
                 ? <p role="status">{translated("此房间没有你可以管理的授权。授权可能未启用、已撤销，或属于另一位付款人。", "You have no manageable authorization in this room. It may not be enabled, may have been revoked, or may belong to another payer.")}</p>
                 : data?.renewable_expires_at
                     ? <>
-                        <p>{translated("授权已到期。确认后延长 24 小时，不扣续期费，也不重置原模型、金额上限或已用额度。之后的模型调用仍从原钱包扣费。",
-                            "Authorization has expired. Confirm to extend it for 24 hours at no renewal fee, without resetting the model, spending limit or usage. Future calls still charge the original wallet.")}</p>
+                        <p>{translated("授权已到期。确认后重新授权，不再自动到期，不扣续期费，也不重置原模型、金额上限或已用额度。之后的模型调用仍从原钱包扣费。",
+                            "Authorization has expired. Confirm to restore it without automatic expiry at no renewal fee, without resetting the model, spending limit or usage. Future calls still charge the original wallet.")}</p>
                         <AccessibleButton kind="primary" element="button" type="button" disabled={busy} onClick={renew}>
                             {translated("确认重新授权", "Confirm renewal")}
                         </AccessibleButton>
