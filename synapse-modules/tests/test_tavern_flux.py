@@ -210,6 +210,23 @@ class FluxContractTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(invites.InviteError):
             await self.module.finish(BOB, {"room_id": ROOM_A, "intent_id": second["intent_id"]})
 
+    async def test_sakana_context_only_the_joined_creator_in_an_encrypted_room_can_configure(self):
+        room = self.module.api.rooms[ROOM_A]
+        room[(flux.EventTypes.Member, BOB)] = event(flux.EventTypes.Member, ROOM_A, BOB, membership="join")
+        settings = dict(enabled=True, max_messages=8, max_minutes=10, exclude_mentions_to_others=True)
+        async def update(sender=ALICE, key="", **changes):
+            return await self.module.check_flux_invite(event(flux.SAKANA_CONTEXT_EVENT, ROOM_A, key, sender,
+                                                              **{**settings, **changes}), room)
+        self.assertEqual(await update(), (True, None))
+        self.assertEqual(await update(enabled=False), (True, None))
+        self.assertEqual(await update(BOB), (False, None))
+        self.assertEqual(await update(key="wrong"), (False, None))
+        for changes in ({"max_messages": 21}, {"max_minutes": 0}, {"max_minutes": True},
+                        {"exclude_mentions_to_others": "yes"}, {"extra": True}):
+            self.assertEqual(await update(**changes), (False, None))
+        del room[(flux.EventTypes.RoomEncryption, "")]
+        self.assertEqual(await update(), (False, None))
+
     async def test_paid_role_proof_is_bound_to_exact_target_and_rejects_invalid_role(self):
         first, second = flux.FLUX, flux.ROLES["sakana"]
         state = self.module.api.rooms[ROOM_A]

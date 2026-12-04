@@ -13,7 +13,7 @@ RUN git init --quiet \
 COPY strict-room-mentions.patch /tmp/tavern.patch
 RUN git apply --check /tmp/tavern.patch && git apply /tmp/tavern.patch
 
-ENV BAIBOT_VERSION=2026.11.18.0-tavern.3
+ENV BAIBOT_VERSION=2026.11.18.0-tavern.4
 ENV CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
 RUN --mount=type=cache,target=/cargo,sharing=locked \
     --mount=type=cache,target=/target,sharing=locked \

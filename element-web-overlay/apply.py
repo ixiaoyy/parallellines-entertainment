@@ -503,7 +503,8 @@ def plan(source):
     replacements = dict([startup(source), ready_view(source), invite_dialog(source), room_header(source),
                          role_profile_header(source), space_panel(source)])
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_text(encoding="utf-8")
-                 for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx")}
+                 for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
+                              "SakanaRoomContext.tsx")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
     room_style = Path("apps/web/res/css/views/rooms/_TavernRoom.pcss")
     style_target = source / room_style

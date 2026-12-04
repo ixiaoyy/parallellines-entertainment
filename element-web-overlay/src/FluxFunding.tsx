@@ -8,6 +8,7 @@ import AccessibleButton from "../../components/views/elements/AccessibleButton";
 import { getCurrentLanguage } from "../../languageHandler";
 import { type PaidTavernRole, TAVERN_PAID_ROLES, useTavernPaidRoles } from "./PaidRoles";
 import { isTavernClient } from "./RoomInvites";
+import { SakanaRoomContextControls } from "./SakanaRoomContext";
 
 export { TAVERN_PAID_ROLES, loadTavernPaidRoles, useTavernPaidRoles } from "./PaidRoles";
 
@@ -274,7 +275,9 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
 export function TavernPaidRoleRoomModelButtons({ client, room }: { client: MatrixClient; room: Room }): JSX.Element {
     const roles = useTavernPaidRoles(currentClient(client) ? client : null);
     return <>{roles.map((role) =>
-        <TavernPaidRoleRoomModelButton key={role.id} client={client} room={room} role={role} />)}</>;
+        <TavernPaidRoleRoomModelButton key={role.id} client={client} room={room} role={role} />)}
+        <SakanaRoomContextControls client={client} room={room} />
+    </>;
 }
 
 /** 房间标题中的入口只在服务端确认原付款人可修改后显示。 */

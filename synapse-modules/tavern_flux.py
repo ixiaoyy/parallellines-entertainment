@@ -38,6 +38,7 @@ INTENTS = f"{NEW_API}/api/tavern-flux/intents"
 ONE_CLICK_INTENT = f"{INTENTS}/invite"
 MODEL_OPTIONS = f"{INTENTS}/model-options"
 SET_MODEL = f"{INTENTS}/set-model"
+SAKANA_CONTEXT_EVENT = "space.pingxingxian.tavern.sakana_context"
 RENEW_GRANT = f"{INTENTS}/renew"
 AUTHORIZATION_PAGE = f"{NEW_API}/tavern-flux/authorize?intent_id="
 OIDC_PROVIDER = "oidc-parallellines"
@@ -326,6 +327,20 @@ class TavernFlux:
 
     async def check_flux_invite(self, event, state):
         """付费角色只接受本次签发中目标明确的邀请，普通成员及其他角色不受影响。"""
+        if event.type == SAKANA_CONTEXT_EVENT:
+            # 上下文会交给模型。Room state 不接受前端自称房主，必须由仍在房内的创建者写入。
+            creator = state.get((EventTypes.Create, ""))
+            actor = state.get((EventTypes.Member, event.sender))
+            content = event.content
+            return bool(
+                event.state_key == "" and creator is not None and creator.sender == event.sender
+                and actor is not None and actor.content.get("membership") == Membership.JOIN
+                and private_encrypted_chat(state)
+                and set(content) == {"enabled", "max_messages", "max_minutes", "exclude_mentions_to_others"}
+                and type(content["enabled"]) is bool and type(content["exclude_mentions_to_others"]) is bool
+                and type(content["max_messages"]) is int and 1 <= content["max_messages"] <= 20
+                and type(content["max_minutes"]) is int and 1 <= content["max_minutes"] <= 30
+            ), None
         if (event.type == EventTypes.Member and event.state_key in self.role_targets
                 and event.content.get("membership") == Membership.INVITE):
             marker = event.content.get(MARKER)
