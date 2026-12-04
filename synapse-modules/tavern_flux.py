@@ -38,6 +38,7 @@ INTENTS = f"{NEW_API}/api/tavern-flux/intents"
 ONE_CLICK_INTENT = f"{INTENTS}/invite"
 MODEL_OPTIONS = f"{INTENTS}/model-options"
 SET_MODEL = f"{INTENTS}/set-model"
+RENEW_GRANT = f"{INTENTS}/renew"
 AUTHORIZATION_PAGE = f"{NEW_API}/tavern-flux/authorize?intent_id="
 OIDC_PROVIDER = "oidc-parallellines"
 FLUX_ROLE = "flux-the-cat"
@@ -229,7 +230,7 @@ class FluxGateway:
             reject(404, "M_TAVERN_FLUX_INTENT_NOT_FOUND")
         if status == 429:
             reject(429, "M_LIMIT_EXCEEDED")
-        if url in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL) and isinstance(value, dict):
+        if url in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL, RENEW_GRANT) and isinstance(value, dict):
             # 只映射固定签发入口的约定错误；不把上游内容或钱包信息交给浏览器。
             code = value.get("error")
             if status == 400 and code == "flux_invalid_quota_limit":
@@ -260,7 +261,7 @@ class FluxGateway:
         # 即使上游返回错误也消费有界正文；仅确认和模型接口解释约定失败码。
         await read_body_with_max_size(response, buffer, MAX_GATEWAY_BYTES)
         if response.code not in (200, 201) and (
-            url not in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL) or response.code not in (400, 403, 409)
+            url not in (ONE_CLICK_INTENT, MODEL_OPTIONS, SET_MODEL, RENEW_GRANT) or response.code not in (400, 403, 409)
         ):
             return response.code, None
         content_type = response.headers.getRawHeaders(b"Content-Type", [])
@@ -311,7 +312,7 @@ class TavernFlux:
         self.finishing_rooms = set()
         self.issuing_invites = set()
         api.register_web_resource(f"{ROUTE}/roles", InviteResource(self, f"{ROUTE}/roles", "roles_catalog"))
-        for action in ("prepare", "finish", "invite", "model_options", "set_model"):
+        for action in ("prepare", "finish", "invite", "model_options", "set_model", "renew"):
             path = f"{ROUTE}/{action.replace('_', '-')}"
             # 复用固定 Element Origin、Matrix bearer、有界 JSON 及 no-store 处理。
             api.register_web_resource(path, InviteResource(self, path, action))
@@ -375,6 +376,7 @@ class TavernFlux:
             intent = event.content.get(MARKER) if event is not None else None
             if not isinstance(intent, str) or not INTENT.fullmatch(intent) or not self.matches_invite(event, inviter, room_id, intent, target):
                 forbidden()
+            return event.event_id if member.content.get("membership") == Membership.JOIN else None
         elif set_model:
             state_changed()
         elif not invite_allowed(events, inviter, target):
@@ -386,14 +388,19 @@ class TavernFlux:
         if set(body) - {"role_id"} != {"room_id"} or not room_id_valid(room_id):
             reject(400, "M_INVALID_PARAM")
         role = requested_role(body, self.roles)
-        await self.model_room(room_id, inviter, self.roles[role])
+        invite_event = await self.model_room(room_id, inviter, self.roles[role])
         value = await self.gateway.request("POST", MODEL_OPTIONS, {
             "room_id": room_id, "inviter_mxid": inviter, "subject": await self.subject(inviter),
             **gateway_role(role),
+            **({"invite_event_id": invite_event} if invite_event is not None else {}),
         })
         options, current, editable = value.get("options"), value.get("selected_model_id"), value.get("can_edit")
-        if (set(value) != {"options", "selected_model_id", "can_edit"} or not isinstance(options, list)
+        renewable = value.get("renewable_expires_at")
+        base_fields = {"options", "selected_model_id", "can_edit"}
+        if (set(value) - {"renewable_expires_at"} != base_fields or not isinstance(options, list)
                 or len(options) > 16 or type(editable) is not bool
+                or ("renewable_expires_at" in value and (invite_event is None or editable
+                    or type(renewable) is not int or not 0 < renewable <= MAX_SAFE_INTEGER))
                 or not (model_id_valid(current) or (current == "" and not editable))):
             unavailable()
         ids = set()
@@ -405,6 +412,25 @@ class TavernFlux:
                 unavailable()
             ids.add(option["id"])
         if current and not editable and current not in ids:
+            unavailable()
+        return value
+
+    async def renew(self, inviter, body):
+        """只接受当前原邀请人显式续期；真实邀请事件由服务器核验，不相信浏览器传入的事件。"""
+        room_id, expected = body.get("room_id"), body.get("expected_expires_at")
+        if (set(body) - {"role_id"} != {"room_id", "expected_expires_at"} or not room_id_valid(room_id)
+                or type(expected) is not int or not 0 < expected <= MAX_SAFE_INTEGER):
+            reject(400, "M_INVALID_PARAM")
+        role = requested_role(body, self.roles)
+        invite_event = await self.model_room(room_id, inviter, self.roles[role], set_model=True)
+        if invite_event is None:
+            state_changed()
+        value = await self.gateway.request("POST", RENEW_GRANT, {
+            "room_id": room_id, "inviter_mxid": inviter, "subject": await self.subject(inviter),
+            "invite_event_id": invite_event, "expected_expires_at": expected, **gateway_role(role),
+        })
+        expires = value.get("expires_at")
+        if set(value) != {"expires_at"} or type(expires) is not int or not expected < expires <= MAX_SAFE_INTEGER:
             unavailable()
         return value
 

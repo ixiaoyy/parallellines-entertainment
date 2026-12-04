@@ -70,7 +70,7 @@ function inviteErrorMessage(error: unknown, name: string): string {
 }
 
 type ModelOption = { id: string; label: string };
-type ModelOptions = { options: ModelOption[]; selected_model_id: string; can_edit: boolean };
+type ModelOptions = { options: ModelOption[]; selected_model_id: string; can_edit: boolean; renewable_expires_at?: number };
 
 function currentClient(client: MatrixClient): boolean {
     return MatrixClientPeg.get() === client && isTavernClient(client);
@@ -80,7 +80,7 @@ function currentClient(client: MatrixClient): boolean {
 function fluxRequest<T>(
     client: MatrixClient,
     role: PaidTavernRole,
-    action: "invite" | "model-options" | "set-model",
+    action: "invite" | "model-options" | "set-model" | "renew",
     body: Record<string, string | number>,
     abortSignal: AbortSignal,
 ): Promise<T> {
@@ -98,7 +98,10 @@ function isModelOption(value: unknown): value is ModelOption {
 function isModelOptions(value: unknown): value is ModelOptions {
     return typeof value === "object" && value !== null && "options" in value && Array.isArray(value.options) &&
         value.options.every(isModelOption) && "selected_model_id" in value && typeof value.selected_model_id === "string" &&
-        "can_edit" in value && typeof value.can_edit === "boolean";
+        "can_edit" in value && typeof value.can_edit === "boolean" &&
+        (!("renewable_expires_at" in value) || (!value.can_edit &&
+            typeof value.renewable_expires_at === "number" && Number.isSafeInteger(value.renewable_expires_at) &&
+            value.renewable_expires_at > 0));
 }
 
 /** 不沿用上一个角色、房间或账号的结果；禁用时不查询钱包模型。 */
@@ -294,7 +297,7 @@ function TavernPaidRoleRoomModelButton({ client, room, role }: {
         window.addEventListener(PAID_ROLE_INVITED, invited);
         return () => window.removeEventListener(PAID_ROLE_INVITED, invited);
     }, [eligible, reload, role.id, room.roomId]);
-    if (!eligible || !data?.can_edit) return null;
+    if (!eligible || (!data?.can_edit && !data?.renewable_expires_at)) return null;
 
     const open = (): void => {
         // 每次打开重新读取当前房的选择；关闭后再确认入口权限，覆盖并发撤销/过期。
@@ -303,7 +306,9 @@ function TavernPaidRoleRoomModelButton({ client, room, role }: {
     };
     return (
         <AccessibleButton kind="secondary" element="button" type="button" onClick={open}>
-            {translated(`${role.shortName} 模型`, `${role.shortName} model`)}
+            {data?.renewable_expires_at
+                ? translated(`重新授权 ${role.shortName}`, `Renew ${role.shortName} authorization`)
+                : translated(`${role.shortName} 模型`, `${role.shortName} model`)}
         </AccessibleButton>
     );
 }
@@ -323,6 +328,32 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
 
     const modelId = availableModel(data, choice);
     const canSave = Boolean(data?.can_edit && data.selected_model_id && modelId && modelId !== data.selected_model_id);
+    const renew = async (): Promise<void> => {
+        const expected = data?.renewable_expires_at;
+        if (!expected || inFlight.current || !currentClient(client)) return;
+        const controller = new AbortController();
+        inFlight.current = controller;
+        setBusy(true);
+        setStatus("");
+        try {
+            const result = await fluxRequest<{ expires_at?: number }>(client, role, "renew", {
+                room_id: roomId, expected_expires_at: expected,
+            }, controller.signal);
+            if (controller.signal.aborted || !currentClient(client)) return;
+            if (!result.expires_at || !Number.isSafeInteger(result.expires_at) || result.expires_at <= expected) {
+                throw new Error("flux_invalid_renewal");
+            }
+            reload();
+            setStatus(translated("已续期 24 小时。", "Authorization renewed for 24 hours."));
+        } catch {
+            if (controller.signal.aborted || !currentClient(client)) return;
+            reload();
+            setStatus(translated("未能确认续期结果，已刷新授权状态。", "Could not confirm renewal. Authorization status was refreshed."));
+        } finally {
+            inFlight.current = undefined;
+            if (!controller.signal.aborted) setBusy(false);
+        }
+    };
     const save = async (): Promise<void> => {
         if (!data || !canSave || inFlight.current || !currentClient(client)) return;
         const controller = new AbortController();
@@ -366,13 +397,21 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
         }
     };
 
-    const denied = data ? !data.can_edit : errorCode(error) === "M_TAVERN_FLUX_FORBIDDEN" ||
+    const denied = data ? !data.can_edit && !data.renewable_expires_at : errorCode(error) === "M_TAVERN_FLUX_FORBIDDEN" ||
         errorCode(error) === "M_TAVERN_INVITE_FORBIDDEN" || errorCode(error) === "M_TAVERN_FLUX_WALLET_UNAVAILABLE";
     const savedUnavailable = data?.selected_model_id && !data.options.some(({ id }) => id === data.selected_model_id);
     return (
         <BaseDialog title={translated(`${role.shortName} 模型`, `${role.shortName} model`)} onFinished={onFinished}>
             {denied
-                ? <p role="status">{translated(`只有此房间当前的付款人可以更改 ${role.shortName} 模型。`, `Only this room’s current payer can change ${role.shortName}’s model.`)}</p>
+                ? <p role="status">{translated("此房间没有你可以管理的授权。授权可能未启用、已撤销，或属于另一位付款人。", "You have no manageable authorization in this room. It may not be enabled, may have been revoked, or may belong to another payer.")}</p>
+                : data?.renewable_expires_at
+                    ? <>
+                        <p>{translated("授权已到期。确认后延长 24 小时，不扣续期费，也不重置原模型、金额上限或已用额度。之后的模型调用仍从原钱包扣费。",
+                            "Authorization has expired. Confirm to extend it for 24 hours at no renewal fee, without resetting the model, spending limit or usage. Future calls still charge the original wallet.")}</p>
+                        <AccessibleButton kind="primary" element="button" type="button" disabled={busy} onClick={renew}>
+                            {translated("确认重新授权", "Confirm renewal")}
+                        </AccessibleButton>
+                    </>
                 : data
                     ? <>
                         <p>{translated("新请求使用新模型，进行中的请求按原模型结算。本房间的费用上限和付款人不变。",

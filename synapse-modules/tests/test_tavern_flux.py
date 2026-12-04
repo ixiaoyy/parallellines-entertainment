@@ -128,6 +128,8 @@ class FakeGateway:
 
     async def request(self, method, url, body=None):
         self.calls.append((method, url, body))
+        if method == "POST" and url == flux.RENEW_GRANT:
+            return {"expires_at": body["expected_expires_at"] + 86400}
         if method == "POST" and url in (flux.MODEL_OPTIONS, flux.SET_MODEL):
             role = body.get("role_id", flux.FLUX_ROLE)
             grant = next((x for x in self.intents.values() if x["room_id"] == body["room_id"] and x["status"] == "active"
@@ -363,6 +365,36 @@ class FluxContractTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(invites.InviteError) as left:
             await self.module.set_model(ALICE, {**setting, "expected_model_id": TERRA})
         self.assertEqual(left.exception.status, 409)
+
+    async def test_renew_requires_original_inviter_current_join_and_server_invitation(self):
+        role = "sakana"
+        target = flux.ROLES[role]
+        await self.module.invite(ALICE, {**self.invite_body(), "role_id": role})
+        room = self.module.api.rooms[ROOM_A]
+        original = room[(flux.EventTypes.Member, target)]
+        body = {"room_id": ROOM_A, "role_id": role, "expected_expires_at": 123}
+        with self.assertRaises(invites.InviteError) as unjoined:
+            await self.module.renew(ALICE, body)
+        self.assertEqual(unjoined.exception.status, 409)
+        room[(flux.EventTypes.Member, target)] = event(flux.EventTypes.Member, ROOM_A, target, target,
+                                                       "$join", replaces=original.event_id, membership="join")
+        room[(flux.EventTypes.Member, BOB)] = event(flux.EventTypes.Member, ROOM_A, BOB, membership="join")
+        calls = len(self.module.gateway.calls)
+        with self.assertRaises(invites.InviteError) as other_payer:
+            await self.module.renew(BOB, body)
+        self.assertEqual(other_payer.exception.status, 403)
+        for invalid in ({**body, "invite_event_id": "$spoof"}, {**body, "expected_expires_at": True}):
+            with self.assertRaises(invites.InviteError) as bad:
+                await self.module.renew(ALICE, invalid)
+            self.assertEqual(bad.exception.status, 400)
+        self.assertEqual(len(self.module.gateway.calls), calls)
+        await self.module.model_options(ALICE, {"room_id": ROOM_A, "role_id": role})
+        self.assertEqual(self.module.gateway.calls[-1][2]["invite_event_id"], original.event_id)
+        self.assertEqual(await self.module.renew(ALICE, body), {"expires_at": 86523})
+        self.assertEqual(self.module.gateway.calls[-1], ("POST", flux.RENEW_GRANT, {
+            **body, "invite_event_id": original.event_id, "subject": "verified-A", "inviter_mxid": ALICE,
+        }))
+        self.assertEqual(len(self.module.api.sent), 1)
 
     async def test_model_options_rejects_malformed_metadata_instead_of_defaulting(self):
         for response in ({"options": None, "selected_model_id": "", "can_edit": False},
