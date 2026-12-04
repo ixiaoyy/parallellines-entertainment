@@ -1,0 +1,209 @@
+/* 酒馆仅调整主聊天栏；不接管侧栏、搜索、通话、设置或身份与加密界面。 */
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline {
+    --tavern-room-measure: 54rem;
+    --tavern-room-edge: clamp(8px, 2.5cqi, 24px);
+    --tavern-room-rule: var(--cpd-color-border-interactive-secondary);
+}
+
+/* 新旧时间线共用原生行内边距；只在 Element 的普通消息布局收敛宽屏阅读宽度。 */
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="group"] .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+    .mx_RoomView_MessageList,
+    .mx_TimelineView_tile {
+        padding-inline: max(var(--tavern-room-edge), calc((100% - var(--tavern-room-measure)) / 2));
+    }
+
+    .mx_EventTile {
+        --event-tile-group-line-spacing-block-start: 2px;
+        --event-tile-group-line-spacing-block-end: 4px;
+        --event-tile-group-line-height: 1.5rem;
+        --event-tile-state-hover-background: var(--cpd-color-bg-subtle-secondary);
+    }
+}
+
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline .mx_RoomHeader {
+    height: auto;
+    min-block-size: 60px;
+    flex-shrink: 0;
+    padding: 6px var(--tavern-room-edge);
+    column-gap: 8px;
+    row-gap: 4px;
+    flex-wrap: wrap;
+
+    &:hover {
+        background-color: var(--cpd-color-bg-canvas-default);
+    }
+
+    .mx_RoomHeader_infoWrapper {
+        gap: 8px;
+        min-inline-size: min(10ch, 100%);
+        min-block-size: 40px;
+    }
+
+    .mx_RoomHeader_info {
+        padding-inline: 0;
+    }
+
+    .mx_RoomHeader_truncated {
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
+/* 只压缩时间线中的未展开引用。沿用原生链接、焦点和展开状态，不碰引用正文。 */
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+    .mx_ReplyChain {
+        border-inline-start: 1px solid var(--tavern-room-rule);
+        border-inline-end: 0;
+        padding-inline: 8px 0;
+        border-radius: 0;
+        margin-block-end: 4px;
+    }
+
+    .mx_ReplyChain:not(.mx_ReplyChain--expanded) [data-testid="reply-tile"] {
+        font: var(--cpd-font-body-sm-regular);
+        padding-block: 0;
+
+        > a {
+            display: flex;
+            align-items: baseline;
+            gap: 6px;
+            min-inline-size: 0;
+        }
+
+        > a:hover [data-testid="reply-tile-body"] {
+            color: var(--cpd-color-text-primary);
+        }
+
+        > a:focus-visible {
+            outline: 2px solid var(--cpd-color-border-focused);
+            outline-offset: 1px;
+            border-radius: 3px;
+        }
+
+        [data-testid="reply-tile-sender"] {
+            flex: 0 1 auto;
+            max-inline-size: 32%;
+            font-weight: var(--cpd-font-weight-semibold);
+
+            /* 头像只在姓名同时可见时省略；仍保留实际发言的头像。 */
+            > :first-child:not(:only-child) {
+                display: none;
+            }
+        }
+
+        [data-testid="reply-tile-body"] {
+            flex: 1 1 auto;
+            min-inline-size: 0;
+            -webkit-line-clamp: 1;
+
+            > *,
+            :is(p, pre, blockquote) {
+                -webkit-line-clamp: 1;
+                margin-block: 0;
+                font: inherit;
+            }
+        }
+    }
+
+    /* 引用加载、失败与一行预览保持近似高度，减少上方消息重新排版造成的跳动。 */
+    &.mx_NewTimelinePanel {
+        .mx_ReplyChain_placeholder,
+        .mx_ReplyChain_error {
+            min-block-size: 20px;
+        }
+
+        .mx_ReplyChain_placeholder {
+            flex-direction: row;
+            gap: 6px;
+            padding-block: 0;
+        }
+
+        .mx_ReplyChain_placeholderRow {
+            flex: 0 1 20%;
+
+            &::before {
+                width: 100%;
+                height: 8px;
+            }
+        }
+
+        .mx_ReplyChain_placeholderRow:last-child {
+            flex-basis: 45%;
+        }
+    }
+
+    .mx_MNoticeBody {
+        color: var(--cpd-color-text-secondary);
+        font-style: normal;
+    }
+}
+
+/* 维持输入区原生定位、附件菜单和加密图标；只换外框、留白和焦点反馈。 */
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline .mx_MessageComposer_wrapper {
+    box-sizing: border-box;
+    max-inline-size: var(--tavern-room-measure);
+    margin: 4px max(var(--tavern-room-edge), calc((100% - var(--tavern-room-measure)) / 2)) 10px;
+    border: 1px solid var(--tavern-room-rule);
+    border-radius: 14px;
+    background: var(--cpd-color-bg-subtle-secondary);
+
+    &:focus-within {
+        border-color: var(--cpd-color-border-focused);
+    }
+
+    textarea {
+        background: transparent;
+    }
+}
+
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline > .mx_MessageComposer .mx_ReplyPreview {
+    box-shadow: none;
+}
+
+@container roomview (max-width: 36rem) {
+    .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline .mx_RoomHeader {
+        min-block-size: 52px;
+
+        .mx_RoomHeader_infoWrapper {
+            flex-basis: calc(100% - 56px);
+            height: auto;
+        }
+    }
+
+    .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline .mx_MessageComposer_wrapper {
+        margin-block-end: 6px;
+        padding-inline-end: 6px;
+    }
+
+    .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="group"] .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+        .mx_EventTile {
+            --event-tile-group-gutter: 50px;
+            --event-tile-group-timestamp-width: 34px;
+            --event-tile-content-inline-end: 10px;
+        }
+
+        [data-testid="event-tile-slot-padlock"] {
+            inset-inline-start: 35px;
+        }
+
+        /* 小屏的已读回执落到正文下方，不再沿整条消息预留一个空栏。 */
+        .mx_EventTile:has(> [data-testid="event-tile-slot-receipt"]) {
+            > [data-testid="event-tile-line"],
+            > [data-testid="event-tile-slot-threadInfo"] {
+                margin-inline-end: 0;
+            }
+
+            > [data-testid="event-tile-slot-receipt"] {
+                float: none;
+                position: static;
+                width: auto;
+                height: auto;
+                margin-inline: 0;
+
+                &:empty {
+                    display: none;
+                }
+            }
+        }
+    }
+}

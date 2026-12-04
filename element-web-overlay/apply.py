@@ -502,8 +502,14 @@ def plan(source):
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), ready_view(source), invite_dialog(source), room_header(source),
                          role_profile_header(source), space_panel(source)])
-    additions = {name: (OVERLAY / "src" / name).read_text(encoding="utf-8")
+    additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_text(encoding="utf-8")
                  for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx")}
+    # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
+    room_style = Path("apps/web/res/css/views/rooms/_TavernRoom.pcss")
+    style_target = source / room_style
+    if style_target.exists() or any(p.is_symlink() for p in (style_target, *style_target.parents)):
+        raise ValueError("unsafe or existing Tavern room stylesheet target")
+    additions[room_style] = (OVERLAY / "styles" / "tavern-room.pcss").read_text(encoding="utf-8")
     return directory, replacements, additions
 
 
@@ -518,8 +524,8 @@ def main():
         directory.mkdir()
         for relative, data in replacements.items():
             (source / relative).write_bytes(data.encode())
-        for name, data in additions.items():
-            (directory / name).write_bytes(data.encode())
+        for relative, data in additions.items():
+            (source / relative).write_bytes(data.encode())
     print(f"{'Applied' if args.apply else 'Checked'} {REVISION}: {len(replacements)} patched, {len(additions)} added")
 
 

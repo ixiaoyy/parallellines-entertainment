@@ -29,6 +29,7 @@
 | `compose.yaml` | 独立 Element、Synapse、PostgreSQL；应用仅映射服务器回环，数据库无宿主端口 |
 | `config/element.json` | 固定本实例 homeserver、启用原生 SSO 自动跳转，并将认证页风景背景换为纯色；保留原生密钥和设备验证 |
 | `deploy/element-appearance.py` | 精确发布或回退认证页背景；不重启容器或回退主站登录 |
+| `element-web-overlay/styles/tavern-room.pcss` | 房间消息、引用、顶栏和输入框的前端样式；通过 `apply.py` 接入 Element 原生样式索引，本地候选不代表线上已更新 |
 | `config/synapse-public.yaml` | 必要原生非秘密配置及主站 OIDC；不含运行密钥，不可单独启动 |
 | `docs/OPERATIONS.md` | 原生生成、私有配置、生产验收与停止恢复契约 |
 | `docs/MAIN_SITE_LOGIN.md` | 单一登录、账号与权限边界、固定发布和回退 |
