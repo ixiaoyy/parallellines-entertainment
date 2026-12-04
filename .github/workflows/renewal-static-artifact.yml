@@ -1,0 +1,36 @@
+name: Package validated Tavern renewal frontend
+
+on:
+  push:
+    branches: [ops/tavern-renewal-artifact]
+    paths: ['.github/workflows/renewal-static-artifact.yml']
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  package:
+    if: github.repository == 'ixiaoyy/parallellines-entertainment'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tavern-element-web
+          run-id: 47275895625
+          github-token: ${{ github.token }}
+          path: webapp
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: 67c3de162e96ccc1c077c1b1fd6708ba01885a2f
+        run: |
+          set -euo pipefail
+          test "$(gh run view 47275895625 --repo "$GITHUB_REPOSITORY" --json headSha,conclusion --jq '[.headSha,.conclusion]|join(" ")')" = "$REVISION success"
+          test -s webapp/index.html && test -d webapp/bundles
+          test -z "$(find webapp -type l -print -quit)"
+          tar --exclude='./config.json' --exclude='*.map' -czf tavern-renewal-static.tar.gz -C webapp .
+          sha256sum tavern-renewal-static.tar.gz > tavern-renewal-static.tar.gz.sha256
+          gh release create tavern-renewal-67c3de1 --repo "$GITHUB_REPOSITORY" --target "$REVISION" --prerelease \
+            --title 'Tavern role renewal frontend' \
+            --notes 'Built from the reviewed source. This asset does not certify production activation.' \
+            tavern-renewal-static.tar.gz tavern-renewal-static.tar.gz.sha256
