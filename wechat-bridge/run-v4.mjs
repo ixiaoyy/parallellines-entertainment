@@ -24,7 +24,8 @@ try{
   const qrcode=createRequire(import.meta.url)('qrcode');
   const srv=createBindingApi(hub,{prefix:'/_pingx/wechat/v1',allowedOrigin:'https://tavern.pingxingxian.space',
     renderQR:text=>qrcode.toDataURL(text,{type:'image/png',width:288,margin:3})});
-  srv.listen(port,'127.0.0.1',()=>console.log('WECHAT_BINDING_READY'));
+  const address=process.env.PINGX_WECHAT_CONTAINER_NETWORK==='1'?'0.0.0.0':'127.0.0.1';
+  srv.listen(port,address,()=>console.log('WECHAT_BINDING_READY'));
   const stop=startWorkers(hub,matrix,wechat,rooms,{logger:marker=>console.warn(marker)});
   const shutdown=()=>{stop();srv.close();};
   process.once('SIGINT',shutdown);process.once('SIGTERM',shutdown);

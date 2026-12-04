@@ -12,7 +12,7 @@ function setup(){
     status:async qr=>({status:'confirmed',credentials:{owner:'owner'+qr.challenge,bot:'bot'+qr.challenge,token:'secret'+qr.challenge}}),
     client:creds=>async (op,{msg})=>outbound.push({account:creds.owner,recipient:msg.to_user_id,context:msg.context_token,body:msg.item_list[0].text_item.text})};
   const hub=makeBindings({matrix,wechat,now:()=>now,newId:()=>String(id)});
-  async function enroll(token,room){const scan=await hub.begin(token,room,true);return hub.confirm(token,scan.id);}
+  async function enroll(token,room){const scan=await hub.begin(token,room,true,'all');return hub.confirm(token,scan.id);}
   function wx(n,text,ts=now){return {from_user_id:'owner'+n,to_user_id:'bot'+n,message_type:1,message_id:n,
     context_token:'ctx'+n,create_time_ms:ts,item_list:[{type:1,text_item:{text}}]};}
   function mx(sender,extra={},time=now,room=r,id='$1'){return {type:'m.room.message',sender,room_id:room,origin_server_ts:time,
@@ -37,7 +37,7 @@ test('无同意、无权限、冒用他人扫码、重复绑定均拒绝，响�
   await assert.rejects(x.hub.begin('bad',r,true),{code:'SIGN_IN'});
   const q=await x.hub.begin('a',r,true);
   await assert.rejects(x.hub.confirm('b',q.id),{code:'SCAN_EXPIRED'});
-  assert.deepEqual(await x.hub.confirm('a',q.id),{status:'confirmed',binding:{room:r,boundAt:1000000}});
+  assert.deepEqual(await x.hub.confirm('a',q.id),{status:'confirmed',binding:{room:r,boundAt:1000000,receiveMode:'mentions',syncOwn:false}});
   await assert.rejects(x.hub.begin('a',r,true),{code:'ALREADY_BOUND'});
   x.wechat.status=async()=>({status:'confirmed',credentials:{bot:'anotherBot',owner:'owner1',token:'other'}});
   await assert.rejects(x.enroll('b',r),{code:'ALREADY_BOUND'});
@@ -78,4 +78,22 @@ test('房间先发时只排队消息 ID，微信会话恢复后补发一次',asy
   assert.deepEqual(x.outbound.map(x=>[x.recipient,x.context]),[['owner2','ctx2']]);
   await x.hub.fromWechat('bot2',x.wx(2,'now active'));
   assert.equal(x.outbound.length,1);
+});
+test('仅识别 Matrix 原生 @ 我，可独立同步房间自发消息，微信自发不回环',async()=>{
+  const x=setup();
+  await x.enroll('a',r);await x.enroll('b',r);
+  await x.hub.preferences('a','all',true);
+  await x.hub.preferences('b','mentions',false);
+  await x.hub.fromWechat('bot1',x.wx(1,'context one'));
+  await x.hub.fromWechat('bot2',x.wx(2,'context two'));
+  await x.hub.fromMatrix(r,x.mx(a,{body:'plain @bob'},undefined,r,'$fake'));
+  assert.deepEqual(x.outbound.map(o=>o.account),['owner1']);
+  await x.hub.fromMatrix(r,x.mx(a,{'m.mentions':{user_ids:[b]}},undefined,r,'$true'));
+  assert.deepEqual(x.outbound.map(o=>o.account).sort(),['owner1','owner1','owner2']);
+  x.outbound.length=0;
+  await x.hub.fromMatrix(r,x.mx(bot,{'space.pingxingxian.wechat':{author:a,body:'no loop'}},undefined,r,'$orig'));
+  assert.deepEqual(x.outbound,[]);
+  await x.hub.preferences('b','all',false);
+  await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$all'));
+  assert.deepEqual(x.outbound.map(o=>o.account).sort(),['owner1','owner2']);
 });

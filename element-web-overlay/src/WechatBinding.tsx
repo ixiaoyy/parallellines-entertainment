@@ -3,7 +3,8 @@ import { type MatrixClient, Method } from "matrix-js-sdk/src/matrix";
 import { isTavernClient } from "./RoomInvites";
 
 const API = "/_pingx/wechat/v1";
-interface PairState { room: string; boundAt: number }
+type ReceiveMode = "all" | "mentions";
+interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean }
 interface Scan { id: string; qr: string; expires: number }
 interface Eligibility { allowed: boolean; binding: PairState | null }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
@@ -25,6 +26,8 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
     const [eligibility, setEligibility] = useState<Eligibility>();
     const [open, setOpen] = useState(false);
     const [consent, setConsent] = useState(false);
+    const [receiveMode, setReceiveMode] = useState<ReceiveMode>('mentions');
+    const [syncOwn, setSyncOwn] = useState(false);
     const [busy, setBusy] = useState(false);
     const [scan, setScan] = useState<Scan>();
     const [verify, setVerify] = useState(false);
@@ -86,7 +89,7 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
         setPin("");
         setSubmittedPin(undefined);
         try {
-            const s = await call<Scan>(client, Method.Post, "/scan", { room: roomId, consent: true });
+            const s = await call<Scan>(client, Method.Post, "/scan", { room: roomId, consent: true, receiveMode, syncOwn });
             if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(s.qr)) throw new Error("unexpected_qr");
             setScan(s);
             setNotice("打开手机微信扫一扫。");
@@ -118,11 +121,32 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
         } catch { setNotice("没有解除成功，请重试。"); }
         finally { setBusy(false); }
     };
+    const update = async (mode: ReceiveMode, own: boolean): Promise<void> => {
+        if (!eligibility.binding) { setReceiveMode(mode); setSyncOwn(own); return; }
+        setBusy(true);
+        try {
+            const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { receiveMode: mode, syncOwn: own });
+            setEligibility({ ...eligibility, binding: result.binding });
+            setNotice("接收偏好已保存。");
+        } catch { setNotice("保存失败，请重试。"); }
+        finally { setBusy(false); }
+    };
+    const mode = eligibility.binding?.receiveMode ?? receiveMode;
+    const own = eligibility.binding?.syncOwn ?? syncOwn;
+    const preferences = <fieldset disabled={busy}>
+        <legend>微信接收偏好</legend>
+        <label>接收范围 <select value={mode} onChange={e => void update(e.target.value as ReceiveMode, own)}>
+            <option value="mentions">只接收 @ 我</option><option value="all">接收全部新消息</option>
+        </select></label>
+        <label><input type="checkbox" checked={own} onChange={e => void update(mode, e.target.checked)} />
+            同步我在房间发的消息到微信</label>
+    </fieldset>;
     return <div className="mx_TavernWechatBinding">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>绑定微信</button>
         {open && <section aria-label="微信转发">
             {eligibility.binding?.room === roomId ? <>
                 <p>已绑定当前房间，只转发主动绑定成员的新文字。</p>
+                {preferences}
                 <button type="button" disabled={busy} onClick={() => void unlink()}>解除绑定</button>
             </> : eligibility.binding ? <p>你的微信已绑定另一个房间。请先到原房间解除绑定。</p> : scan ? <>
                 <img src={scan.qr} alt="微信 ClawBot 授权二维码" width={240} height={240} />
@@ -136,6 +160,7 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
                 <p>用自己的微信授权。只转发本房间主动绑定成员的新文字，不同步历史或其它微信聊天。</p>
                 <label><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
                     我同意把自己的新文字转发给同房间已绑定的成员。</label>
+                {preferences}
                 <button type="button" disabled={busy || !consent} onClick={() => void begin()}>获取授权二维码</button>
             </>}
             <p aria-live="polite">{notice}</p>
