@@ -53,4 +53,9 @@ test('未启用筛选时保持旧加密信封；启用后旧服务不得按全�
   bindingVault(file,key).save(after);
   assert.equal(JSON.parse(readFileSync(file)).v,2);
   assert.deepEqual(bindingVault(file,key).load(),after);
+  const shared=[{...after[0],room:'!one',wechat:{owner:'first',bot:'bot',token:'secret'}},
+    {...after[0],room:'!two',wechatBot:'bot'}];
+  bindingVault(file,key).save(shared);
+  assert.equal(JSON.parse(readFileSync(file)).v,4);
+  assert.deepEqual(bindingVault(file,key).load(),shared);
 });

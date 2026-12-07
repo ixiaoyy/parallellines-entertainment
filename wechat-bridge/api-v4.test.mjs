@@ -9,7 +9,7 @@ import { bindingVault } from './vault-v4.mjs';
 import { makeBindings } from './bindings-v4.mjs';
 import { makeWechatV4,makeMatrixV4 } from './adapters-v4.mjs';
 
-const room='!configured', user='@one:matrix.pingxingxian.space', bot='@wechat-bridge-1234abcd:matrix.pingxingxian.space';
+const room='!configured', secondRoom='!configured-two', user='@one:matrix.pingxingxian.space', bot='@wechat-bridge-1234abcd:matrix.pingxingxian.space';
 const reply=(obj,status=200)=>new Response(JSON.stringify(obj),{status});
 test('actual HTTP API: trusted Matrix session, QR confidentiality, PIN, persisted restart and unlink',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'wechat-v4-'));
@@ -42,7 +42,7 @@ test('actual HTTP API: trusted Matrix session, QR confidentiality, PIN, persiste
     if(u.pathname.includes('/m.room.encryption/'))return roomIsEncrypted?reply({algorithm:'m.megolm.v1.aes-sha2'}):reply({},404);
     throw Error('Unexpected Matrix API: '+u.pathname);
   };
-  const matrix=makeMatrixV4(new Map([[room,{bot,token:'service-token',enabled:true}]]),matrixHttp),wechat=makeWechatV4(wechatHttp);
+  const matrix=makeMatrixV4(new Map([room,secondRoom].map(id=>[id,{bot,token:'service-token',enabled:true}])),matrixHttp),wechat=makeWechatV4(wechatHttp);
   let hub=makeBindings({matrix,wechat,repository:vault});
   const server=createBindingApi(hub,{allowedOrigin:'https://tavern.pingxingxian.space',renderQR:async value=>{
     assert.equal(value,'for-qr-image');
@@ -77,6 +77,17 @@ test('actual HTTP API: trusted Matrix session, QR confidentiality, PIN, persiste
   assert.ok(!JSON.stringify(complete.data).includes('sensitive-wechat-token'));
   assert.ok(!readFileSync(file,'utf8').includes('sensitive-wechat-token'));
   hub=makeBindings({matrix,wechat,repository:vault});
+  assert.equal((await hub.status('alice')).room,room);
+  assert.equal((await post('/scan',{room:secondRoom,consent:true})).data.code,'WECHAT_ALREADY_CONNECTED');
+  assert.equal((await post('/attach',{room:secondRoom,consent:false})).status,400);
+  const second=await post('/attach',{room:secondRoom,consent:true});
+  assert.equal(second.status,200);
+  assert.equal(second.data.binding.room,secondRoom);
+  assert.match(second.data.roomCode,/^[0-9A-F]{6}$/);
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).v,4);
+  assert.ok(!JSON.stringify(second.data).includes('sensitive-wechat-token'));
+  assert.equal((await call('',{method:'DELETE'})).data.code,'ROOM_REQUIRED');
+  assert.equal((await call('?room='+encodeURIComponent(secondRoom),{method:'DELETE'})).status,200);
   assert.equal((await hub.status('alice')).room,room);
   assert.equal((await call('',{method:'DELETE'})).status,200);
   assert.deepEqual(vault.load(),[]);

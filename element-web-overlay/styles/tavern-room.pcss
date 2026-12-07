@@ -351,12 +351,69 @@
 }
 
 
+.mx_TavernWechatBinding_preferences {
+    display: grid;
+    gap: 12px;
+    margin-block: 16px;
+}
+
+.mx_TavernWechatBinding_preferences fieldset {
+    border: 0;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.mx_TavernWechatBinding_preferences legend {
+    font-weight: 600;
+    padding: 0;
+    margin-block-end: 8px;
+}
+
+.mx_TavernWechatBinding_preferences label {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.mx_TavernWechatBinding_preferences input {
+    flex: none;
+    margin: 0;
+}
+
+.mx_TavernWechatBinding_ranges,
+.mx_TavernWechatBinding_senders {
+    display: grid;
+    gap: 8px;
+}
+
 .mx_TavernWechatBinding_senders {
     max-block-size: 12rem;
     overflow-y: auto;
-    margin-block: 8px;
+    padding: 8px 12px;
+    margin-block: 8px 0;
+    border-inline-start: 2px solid var(--cpd-color-border-interactive-secondary);
 }
 
-.mx_TavernWechatBinding_senders label {
+.mx_TavernWechatBinding_senders strong {
     display: block;
+    margin-block-end: 4px;
+}
+
+.mx_TavernWechatBinding_summary,
+.mx_TavernWechatBinding_route {
+    margin-block: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--cpd-color-bg-subtle-secondary);
+}
+
+.mx_TavernWechatBinding_route p,
+.mx_TavernWechatBinding_note {
+    margin-block: 6px;
+}
+
+.mx_TavernWechatBinding_note,
+.mx_TavernWechatBinding_senders > p {
+    color: var(--cpd-color-text-secondary);
 }

@@ -2,6 +2,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { inboundText, tencentOrigin, wxRespond } from './bridge.mjs';
 
 const key = x => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const roomCode=room=>key(['room-label',room]).slice(0,6).toUpperCase();
+const relayFrom=b=>Math.max(b.since,b.relayFrom??0);
 const normal = x => typeof x === 'string' && x.trim() && [...x].length <= 500;
 const roomId = x => typeof x === 'string' && /^![a-zA-Z0-9._~=-]+(?::(?:matrix\.)?pingxingxian\.space)?$/.test(x);
 const matrixId = x => typeof x === 'string' && /^@[a-z0-9._=\-/]{1,100}:(?:matrix\.)?pingxingxian\.space$/.test(x);
@@ -21,7 +23,10 @@ const fail = x => { throw new BindingError(x); };
 export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, max=128, repository}) {
   const byUser=new Map(), byBot=new Map(), byToken=new Map(), byOwner=new Map(), byRoom=new Map();
   const binding=(user,room)=>byUser.get(user)?.get(room);
-  // 微信账号允许为同一 Tavern 账号绑定多间房，但同一个机器人或令牌只能路由到一间房。
+  const userBindings=user=>[...byUser.get(user)?.values()??[]];
+  const connections=user=>new Set(userBindings(user).map(b=>b.connection));
+  const allBindings=()=>[...byUser.values()].flatMap(rooms=>[...rooms.values()]);
+  const newConnection=(user,wechat)=>({user,wechat,rooms:new Map(),lease:randomUUID(),context:null});
   const occupied=(user,auth)=>{
     const owner=byOwner.get(auth.owner);
     return byBot.has(auth.bot)||byToken.has(auth.token)||!!owner&&owner.user!==user;
@@ -35,23 +40,61 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   }
   const sessions=new Map(), starting=new Map(), sent=new Map(), locks=new Set();
   for(const row of repository?.load()??[]){
-    if(!matrixId(row.user)||!roomId(row.room)||!Number.isSafeInteger(row.since)||!validCred(row.wechat)||
-      binding(row.user,row.room)||occupied(row.user,row.wechat)||
+    if(!matrixId(row.user)||!roomId(row.room)||!Number.isSafeInteger(row.since)||binding(row.user,row.room)||
+      (row.relayFrom!==undefined&&(!Number.isSafeInteger(row.relayFrom)||row.relayFrom<row.since))||
       (row.filters!==undefined&&!validFilters(row.filters))||(row.receiveMode==='selected'&&!row.filters))fail('INVALID_BINDING_STORE');
-    insert({...row,receiveMode:validMode(row.receiveMode)?row.receiveMode:'all',syncOwn:row.syncOwn===true,wechat:{...row.wechat,origin:tencentOrigin(row.wechat.origin)},context:null,pending:new Map(),lease:randomUUID()});
+    let connection;
+    // 旧记录每间各存一份授权；新记录让同一账号下的房间引用已验证的单一连接。
+    if(row.wechatBot!==undefined){
+      connection=byBot.get(row.wechatBot);
+      if(row.wechat!==undefined||!connection||connection.user!==row.user)fail('INVALID_BINDING_STORE');
+    }else{
+      if(!validCred(row.wechat)||occupied(row.user,row.wechat))fail('INVALID_BINDING_STORE');
+      connection=newConnection(row.user,{...row.wechat,origin:tencentOrigin(row.wechat.origin)});
+    }
+    const {user,room,since,relayFrom,filters}=row;
+    insert({user,room,since,relayFrom,filters,connection,receiveMode:validMode(row.receiveMode)?row.receiveMode:'all',
+      syncOwn:row.syncOwn===true,pending:new Map()});
   }
   function insert(b){
+    const c=b.connection, auth=c.wechat;
+    if(!byBot.has(auth.bot)){
+      byBot.set(auth.bot,c);byToken.set(auth.token,c);
+      if(!byOwner.has(auth.owner))byOwner.set(auth.owner,{user:c.user,connections:new Set()});
+      byOwner.get(auth.owner).connections.add(c);
+    }
     if(!byUser.has(b.user))byUser.set(b.user,new Map());
     byUser.get(b.user).set(b.room,b);
-    byBot.set(b.wechat.bot,b);byToken.set(b.wechat.token,b);
-    if(!byOwner.has(b.wechat.owner))byOwner.set(b.wechat.owner,{user:b.user,bindings:new Set()});
-    byOwner.get(b.wechat.owner).bindings.add(b);
+    c.rooms.set(b.room,b);
     if(!byRoom.has(b.room))byRoom.set(b.room,new Set());
     byRoom.get(b.room).add(b);
   }
-  function persist(add,remove){
-    repository?.save([...byBot.values()].filter(b=>b!==remove).concat(add?[add]:[])
-      .map(({user,room,since,wechat,receiveMode,syncOwn,filters})=>({user,room,since,wechat,receiveMode,syncOwn,filters})));
+  function forget(b){
+    const userRooms=byUser.get(b.user);
+    userRooms.delete(b.room);
+    if(!userRooms.size)byUser.delete(b.user);
+    const members=byRoom.get(b.room);members.delete(b);
+    if(!members.size)byRoom.delete(b.room);
+    const c=b.connection;
+    c.rooms.delete(b.room);
+    if(!c.rooms.size){
+      const auth=c.wechat, owner=byOwner.get(auth.owner);
+      byBot.delete(auth.bot);byToken.delete(auth.token);
+      owner.connections.delete(c);
+      if(!owner.connections.size)byOwner.delete(auth.owner);
+      c.context=null;
+    }
+    b.pending.clear();
+  }
+  function persist(added=[],removed=[]){
+    const written=new Set(), discard=new Set(removed);
+    repository?.save(allBindings().filter(b=>!discard.has(b)).concat(added)
+      .map(({user,room,since,relayFrom,receiveMode,syncOwn,filters,connection})=>{
+        const auth=connection.wechat;
+        const credential=written.has(connection)?{wechatBot:auth.bot}:{wechat:auth};
+        written.add(connection);
+        return {user,room,since,relayFrom,receiveMode,syncOwn,filters,...credential};
+      }));
   }
   function has(b){return binding(b.user,b.room)===b;}
   function view(b){return b && {room:b.room,boundAt:b.since,receiveMode:b.receiveMode,syncOwn:b.syncOwn,
@@ -70,11 +113,19 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   }
   // 自助房间按最近开启时间收发；关闭或重新开启前的消息、扫码都不能继续。
   const roomSince=room=>matrix.roomSince?matrix.roomSince(room):0;
+  function connectionOptions(user,current){
+    const count=connections(user).size;
+    return {
+      ...(!current&&count===1?{canReuseWechat:true}:{}),
+      ...(count>1?{needsUnification:true}:{}),
+    };
+  }
   async function roomView(token,room,user){
     const allowed=roomId(room)&&!!await matrix.permitted(room,user);
     const current=binding(user,room);
-    return {allowed,binding:view(current)??null,
-      ...(!current&&byUser.has(user)?{hasOtherBinding:true}:{}),
+    return {allowed,binding:view(current)??null,...connectionOptions(user,current),
+      ...(current&&current.connection.rooms.size>1?{roomCode:roomCode(room)}:{}),
+      ...(current&&!current.connection.context?{needsWechatMessage:true}:{}),
       ...(matrix.roomSettings&&roomId(room)?await matrix.roomSettings(token,room,user):{})};
   }
   async function eligibility(token,room){
@@ -92,16 +143,15 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     }
     return roomView(token,room,user);
   }
-  async function begin(token,room,consent,receiveMode='mentions',syncOwn=false,independent=false){
+  async function begin(token,room,consent,receiveMode='mentions',syncOwn=false){
     const user=await actor(token);
     if(consent!==true)fail('CONSENT_REQUIRED');
     if(!validMode(receiveMode)||receiveMode==='selected'||typeof syncOwn!=='boolean')fail('BAD_PREFERENCE');
     clearExpired();
     if(binding(user,room))fail('ALREADY_BOUND');
-    // 老页面没有逐房提示，刷新前不允许它发起第二间房的微信授权。
-    if(byUser.has(user)&&independent!==true)fail('ROOM_REQUIRED');
+    if(byUser.has(user))fail('WECHAT_ALREADY_CONNECTED');
     if(starting.has(user)||sessions.has(user))fail('SCAN_IN_PROGRESS');
-    if(sessions.size+starting.size+byBot.size>=max)fail('CAPACITY');
+    if(sessions.size+starting.size+allBindings().length>=max)fail('CAPACITY');
     const reservation={room}; starting.set(user,reservation);
     try {
       await permitted(room,user);
@@ -134,12 +184,44 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
       const origin=tencentOrigin(c.origin);
       await permitted(s.room,user);
       if(sessions.get(user)!==s||s.until<=now()||s.opened!==roomSince(s.room))fail('SCAN_EXPIRED');
-      if(binding(user,s.room)||(byOwner.has(c.owner)&&byOwner.get(c.owner).user!==user)){sessions.delete(user);fail('ALREADY_BOUND');}
+      if(byUser.has(user)||(byOwner.has(c.owner)&&byOwner.get(c.owner).user!==user)){sessions.delete(user);fail('ALREADY_BOUND');}
       if(occupied(user,c)){sessions.delete(user);fail('WECHAT_BOT_REUSED');}
-      const b={user,room:s.room,since:now(),receiveMode:s.receiveMode,syncOwn:s.syncOwn,wechat:{origin,token:c.token,bot:c.bot,owner:c.owner},context:null,pending:new Map(),lease:randomUUID()};
-      persist(b);insert(b);sessions.delete(user);
+      const connection=newConnection(user,{origin,token:c.token,bot:c.bot,owner:c.owner});
+      const b={user,room:s.room,since:now(),receiveMode:s.receiveMode,syncOwn:s.syncOwn,connection,pending:new Map()};
+      persist([b]);insert(b);sessions.delete(user);
       return {status:'confirmed',binding:view(b)};
     } finally { s.busy=false; }
+  }
+  async function attach(token,room,consent){
+    const user=await actor(token);
+    if(consent!==true)fail('CONSENT_REQUIRED');
+    await permitted(room,user);
+    if(roomSince(room)===null)fail('ROOM_NOT_ALLOWED');
+    if(binding(user,room))return roomView(token,room,user);
+    const existing=connections(user);
+    if(existing.size!==1)fail(existing.size?'WECHAT_CHOICE_REQUIRED':'NOT_BOUND');
+    if(sessions.size+starting.size+allBindings().length>=max)fail('CAPACITY');
+    const connection=existing.values().next().value;
+    const b={user,room,since:now(),receiveMode:'mentions',syncOwn:false,connection,pending:new Map()};
+    persist([b]);insert(b);
+    return roomView(token,room,user);
+  }
+  async function unify(token,room,consent){
+    const user=await actor(token);
+    if(consent!==true)fail('CONSENT_REQUIRED');
+    await permitted(room,user);
+    if(roomSince(room)===null)fail('ROOM_NOT_ALLOWED');
+    const selected=binding(user,room);
+    if(!selected)fail('NOT_BOUND');
+    const connection=selected.connection;
+    const moved=userBindings(user).filter(b=>b.connection!==connection);
+    if(!moved.length)return roomView(token,room,user);
+    // 只移动本人已有的房间绑定，保留各房间偏好；不把旧助手的未发消息转给新助手。
+    const next=moved.map(b=>({...b,connection,relayFrom:Math.max(b.since,now()),pending:new Map()}));
+    persist(next,moved);
+    for(const b of moved)forget(b);
+    for(const b of next)insert(b);
+    return roomView(token,room,user);
   }
   // 选项只从请求者已绑定的当前房间取；不接受客户端传入房间、AI 类型或昵称。
   async function optionsFor(token,b){
@@ -168,7 +250,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     }
     // 老界面只提交范围和本人消息开关时，原筛选不丢；无筛选的绑定保持旧结构。
     const next=receiveMode==='selected'||desired.senderIds.length||desired.skipOtherMentions?desired:undefined;
-    persist({...b,receiveMode,syncOwn,filters:next},b);
+    persist([{...b,receiveMode,syncOwn,filters:next}],[b]);
     b.receiveMode=receiveMode;b.syncOwn=syncOwn;b.filters=next;b.pending.clear();
     return {binding:view(b)};
   }
@@ -182,18 +264,11 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     const affected=room??b?.room;
     if(!affected||sessions.get(user)?.room===affected)sessions.delete(user);
     if(!affected||starting.get(user)?.room===affected)starting.delete(user);
-    if(!b)return;
-    persist(null,b);
-    const userRooms=byUser.get(user);
-    userRooms.delete(b.room);
-    if(!userRooms.size)byUser.delete(user);
-    byBot.delete(b.wechat.bot);byToken.delete(b.wechat.token);
-    const owner=byOwner.get(b.wechat.owner);
-    owner.bindings.delete(b);
-    if(!owner.bindings.size)byOwner.delete(b.wechat.owner);
-    const members=byRoom.get(b.room); members.delete(b);
-    if(!members.size)byRoom.delete(b.room);
-    b.context=null;b.pending.clear();
+    if(b){
+      persist([],[b]);
+      forget(b);
+    }
+    return {binding:null,...connectionOptions(user)};
   }
   async function sendOnce(id,fn){
     if(locks.has(id)||sent.has(id))return false;
@@ -206,7 +281,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     } finally { locks.delete(id); }
   }
   async function drain(b) {
-    if(!b.context||!matrix.event)return;
+    if(!b.connection.context||!matrix.event)return;
     for(const [id,at] of b.pending) {
       if(!has(b))return;
       if(now()-at>86400000){b.pending.delete(id);continue;}
@@ -218,17 +293,32 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     }
   }
   async function fromWechat(bot,message){
-    const b=byBot.get(bot);
-    if(!b)return false;
-    const opened=roomSince(b.room);
-    if(opened===null)return false;
-    const parsed=inboundText(message,b.wechat,Math.max(b.since,opened));
-    if(!parsed||!normal(parsed.text))return false;
+    const connection=byBot.get(bot);
+    if(!connection)return false;
+    const rooms=[...connection.rooms.values()];
+    const parsed=inboundText(message,connection.wechat,Math.min(...rooms.map(relayFrom)));
+    if(!parsed)return false;
+    // 同一助手连多间房时，每条消息都要明确指明去向；关闭某房也不会把消息改发另一房。
+    const prefix=/^#([0-9a-f]{6})(?:\s+|$)/i.exec(parsed.text);
+    const matches=prefix?rooms.filter(b=>roomCode(b.room)===prefix[1].toUpperCase()):rooms;
+    const body=prefix?parsed.text.slice(prefix[0].length).trim():parsed.text;
+    if(matches.length!==1||(prefix&&!body)){
+      if(!rooms.some(b=>roomSince(b.room)!==null))return false;
+      const hint=prefix&&!body&&matches.length===1?'请在房间号后写上要发送的消息。':
+        rooms.length===1?'房间号不匹配，这条没发出。现在只绑定了一间房，可以直接发送正文。':
+          '这条没发出。请在消息开头写 #房间号，再写正文。房间号可在 Tavern 的「绑定微信」里查看。';
+      await sendOnce(key(['route-hint',parsed.id]),()=>byBot.get(bot)===connection&&
+        wxRespond(wechat.client(connection.wechat),connection.wechat,{id:parsed.id,context:parsed.context},hint,'pingx-route-v4'));
+      return false;
+    }
+    const b=matches[0], opened=roomSince(b.room);
+    if(opened===null||message.create_time_ms<Math.max(relayFrom(b),opened)||!normal(body))return false;
     if(!await matrix.permitted(b.room,b.user)||!has(b))return false;
-    if(typeof parsed.context==='string'&&parsed.context.length>0&&parsed.context.length<8192)b.context=parsed.context;
+    // context_token 只在同一个微信助手会话内复用，不跨账号或跨旧助手。
+    if(typeof parsed.context==='string'&&parsed.context.length>0&&parsed.context.length<8192)connection.context=parsed.context;
     const dispatch=await sendOnce(key(['mx',b.room,parsed.id]),async()=>{
       if(!has(b)||opened!==roomSince(b.room))return false;
-      await matrix.send(b.room,{id:parsed.id,body:parsed.text,author:b.user});
+      await matrix.send(b.room,{id:parsed.id,body,author:b.user});
       return true;
     });
     await drain(b);
@@ -247,7 +337,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     const bridged=matrix.isRoomBot(room,e.sender);
     const mark=bridged&&e.content['space.pingxingxian.wechat'];
     const user=bridged?mark?.author:e.sender;
-    const candidates=[...byRoom.get(room)].filter(b=>b.since<=e.origin_server_ts&&(!only||only===b));
+    const candidates=[...byRoom.get(room)].filter(b=>relayFrom(b)<=e.origin_server_ts&&(!only||only===b));
     if(!candidates.length)return [];
     const author=binding(user,room);
     // AI 不是个人扫码绑定，只有本人选中且角色目录确认的房内账号才允许同步。
@@ -278,7 +368,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     const authorStillBound=()=>!author||has(author);
     let names;
     return Promise.allSettled(targets.map(async b=>{
-      const id=key(['wx',b.wechat.bot,room,b.since,e.event_id]);
+      const id=key(['wx',b.connection.wechat.bot,room,b.since,e.event_id]);
       if(sent.has(id)){b.pending.delete(e.event_id);return false;}
       if(!await matrix.permitted(room,b.user)||opened!==roomSince(room)||!has(b)||!authorStillBound()||!eligible(b))return false;
       if(matrix.event){
@@ -286,19 +376,19 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
         if(b.pending.size>20)b.pending.delete(b.pending.keys().next().value);
       }
       return sendOnce(id,async()=>{
-        if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.context||!eligible(b))return false;
+        if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.connection.context||!eligible(b))return false;
         // 发到微信的首行仅标明来源，不附完整 Matrix 房间或用户 ID。
         const {roomName,senderName}=await (names??=matrix.messageNames(room,user));
-        if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.context||!eligible(b))return false;
-        const roomCode=key(['room-label',room]).slice(0,6).toUpperCase();
-        const ok=await wxRespond(wechat.client(b.wechat),b.wechat,{id:key([b.wechat.bot,room,e.event_id]),context:b.context},
-          roomName+'（房间号 '+roomCode+'）· '+senderName+'\n'+body,'pingx-room-v4');
+        if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.connection.context||!eligible(b))return false;
+        const c=b.connection;
+        const ok=await wxRespond(wechat.client(c.wechat),c.wechat,{id:key([c.wechat.bot,room,e.event_id]),context:c.context},
+          roomName+'（房间号 '+roomCode(room)+'）· '+senderName+'\n'+body,'pingx-room-v4');
         if(ok)b.pending.delete(e.event_id);
         return ok;
       });
     }));
   }
-  return {begin,confirm,cancel,unlink,eligibility,setRoom,preferences,senderOptions,fromWechat,fromMatrix,
+  return {begin,confirm,attach,unify,cancel,unlink,eligibility,setRoom,preferences,senderOptions,fromWechat,fromMatrix,
     // 轮询候选包含选中的 AI；实际收发时还要重新核角色、在房状态和接收规则。
     matrixSenders:room=>[...new Set([...byRoom.get(room)??[]].flatMap(b=>
       [b.user,...(b.receiveMode==='selected'?b.filters?.senderIds??[]:[])]))],

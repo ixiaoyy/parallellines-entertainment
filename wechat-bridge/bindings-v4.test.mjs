@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {makeBindings} from './bindings-v4.mjs';
 const a='@alice:matrix.pingxingxian.space',b='@bob:matrix.pingxingxian.space',c='@carol:matrix.pingxingxian.space';
 const d='@dave:matrix.pingxingxian.space',r='!room-one',s='!room-two', bot='@bridge:matrix.pingxingxian.space';
-function setup(){
+function setup(rows=[]){
   let now=1000000,id=0;
   const inbound=[],outbound=[],allowed=new Set([r+a,r+b,s+c,r+d]);
   const matrix={whoami:async x=>({a,b,c,d})[x],permitted:async(room,user)=>allowed.has(room+user),
@@ -12,13 +12,16 @@ function setup(){
   const wechat={start:async()=>{const challenge=String(++id);return {challenge,content:'qr-'+challenge};},
     status:async qr=>({status:'confirmed',credentials:{owner:'owner'+qr.challenge,bot:'bot'+qr.challenge,token:'secret'+qr.challenge}}),
     client:creds=>async (op,{msg})=>outbound.push({account:creds.owner,recipient:msg.to_user_id,context:msg.context_token,body:msg.item_list[0].text_item.text})};
-  const hub=makeBindings({matrix,wechat,now:()=>now,newId:()=>String(id)});
+  let stored=rows;
+  const repository={load:()=>stored,save:value=>{stored=structuredClone(value);}};
+  const reload=()=>makeBindings({matrix,wechat,now:()=>now,newId:()=>String(id),repository});
+  const hub=reload();
   async function enroll(token,room){const scan=await hub.begin(token,room,true,'all',false,true);return hub.confirm(token,scan.id);}
   function wx(n,text,ts=now){return {from_user_id:'owner'+n,to_user_id:'bot'+n,message_type:1,message_id:n,
     context_token:'ctx'+n,create_time_ms:ts,item_list:[{type:1,text_item:{text}}]};}
   function mx(sender,extra={},time=now,room=r,id='$1'){return {type:'m.room.message',sender,room_id:room,origin_server_ts:time,
     event_id:id,content:{msgtype:'m.text',body:'from room',...extra}};}
-  return {hub,matrix,wechat,inbound,outbound,allowed,enroll,wx,mx,advance:n=>now+=n};
+  return {hub,matrix,wechat,inbound,outbound,allowed,enroll,wx,mx,reload,stored:()=>stored,advance:n=>now+=n};
 }
 test('同房两人独立绑定、隔房不泄露、不回显，机器人消息只跨桥一次',async()=>{
   const x=setup();
@@ -183,32 +186,86 @@ test('个人选人和 AI 过滤：只收选中来源，识别他人回复及全�
   await x.hub.fromMatrix(r,n('notSelectedMode'));
   assert.equal(x.outbound.filter(o=>o.recipient==='owner2').length,3);
 });
-test('两个房间独立扫码、设置及解绑；微信返回旧机器人或令牌时不覆盖',async()=>{
+test('扫码一次后逐房确认，同一个微信助手不猜目标房间',async()=>{
   const x=setup();
   x.allowed.add(s+a);
   await x.enroll('a',r);
-  assert.deepEqual(await x.hub.eligibility('a',s),{allowed:true,binding:null,hasOtherBinding:true});
-  await assert.rejects(x.hub.begin('a',s,true),{code:'ROOM_REQUIRED'});
-  x.wechat.status=async()=>({status:'already_bound'});
-  await assert.rejects(x.enroll('a',s),{code:'WECHAT_BOT_REUSED'});
-  x.wechat.status=async()=>({status:'confirmed',credentials:{owner:'owner1',bot:'bot1',token:'separate'}});
-  await assert.rejects(x.enroll('a',s),{code:'WECHAT_BOT_REUSED'});
-  x.wechat.status=async()=>({status:'confirmed',credentials:{owner:'owner1',bot:'another',token:'secret1'}});
-  await assert.rejects(x.enroll('a',s),{code:'WECHAT_BOT_REUSED'});
-  x.wechat.status=async()=>({status:'confirmed',credentials:{owner:'owner1',bot:'another',token:'separate'}});
-  assert.equal((await x.enroll('a',s)).binding.room,s);
-  assert.equal(x.hub.leases().length,2);
-  await assert.rejects(x.hub.status('a'),{code:'ROOM_REQUIRED'});
-  await assert.rejects(x.hub.unlink('a'),{code:'ROOM_REQUIRED'});
-  await assert.rejects(x.hub.preferences('a','all',true),{code:'ROOM_REQUIRED'});
-  await x.hub.preferences('a','mentions',false,undefined,s);
-  assert.equal((await x.hub.status('a',s)).receiveMode,'mentions');
+  assert.equal((await x.hub.eligibility('a',s)).canReuseWechat,true);
+  await assert.rejects(x.hub.begin('a',s,true),{code:'WECHAT_ALREADY_CONNECTED'});
+  await assert.rejects(x.hub.attach('a',s,false),{code:'CONSENT_REQUIRED'});
+  await assert.rejects(x.hub.attach('a','!notJoined',true),{code:'ROOM_NOT_ALLOWED'});
+  x.wechat.start=async()=>{throw Error('no second scan');};
+  const attached=await x.hub.attach('a',s,true);
+  assert.equal(attached.binding.room,s);
+  assert.equal(attached.binding.receiveMode,'mentions');
   assert.equal((await x.hub.status('a',r)).receiveMode,'all');
-  assert.equal(await x.hub.fromWechat('bot1',x.wx(1,'第一间')),true);
-  assert.equal(await x.hub.fromWechat('another',{...x.wx(1,'第二间'),to_user_id:'another'}),true);
-  assert.deepEqual(x.inbound.map(i=>[i.room,i.body]),[[r,'第一间'],[s,'第二间']]);
-  await x.hub.unlink('a',s);
-  assert.equal((await x.hub.status('a',r)).room,r);
-  assert.equal(await x.hub.status('a',s),null);
   assert.equal(x.hub.leases().length,1);
+  assert.equal(x.stored().filter(row=>row.wechat).length,1);
+  assert.equal(x.stored().find(row=>row.room===s).wechatBot,'bot1');
+  const rCode=(await x.hub.eligibility('a',r)).roomCode, sCode=attached.roomCode;
+  assert.match(rCode,/^[0-9A-F]{6}$/);
+  assert.notEqual(rCode,sCode);
+  const packet=(id,text)=>({...x.wx(1,text),message_id:id});
+  assert.equal(await x.hub.fromWechat('bot1',packet(1,'没有房间号')),false);
+  assert.equal(x.inbound.length,0);
+  assert.match(x.outbound.at(-1).body,/这条没发出/);
+  assert.equal(await x.hub.fromWechat('bot1',packet(2,`#${rCode} 第一间`)),true);
+  assert.equal(await x.hub.fromWechat('bot1',packet(3,`#${sCode} 第二间`)),true);
+  assert.deepEqual(x.inbound.map(i=>[i.room,i.body]),[[r,'第一间'],[s,'第二间']]);
+  // 房间设置不能误操作到第一间，重启仍只能用同一份授权。
+  const loaded=x.reload();
+  assert.equal(loaded.leases().length,1);
+  await assert.rejects(loaded.unlink('a'),{code:'ROOM_REQUIRED'});
+  await loaded.unlink('a',s);
+  assert.equal((await loaded.status('a',r)).room,r);
+  assert.equal(await loaded.status('a',s),null);
+  assert.equal(await loaded.fromWechat('bot1',packet(4,`#${sCode} 旧去向`)),false);
+  assert.equal(await loaded.fromWechat('bot1',packet(5,'只剩第一间')),true);
+  assert.deepEqual(x.inbound.at(-1),{room:r,author:a,id:x.inbound.at(-1).id,body:'只剩第一间'});
+});
+
+test('旧两条授权只在本人明确选择后合并，偏好保留且不补发旧房间消息',async()=>{
+  const filters={senderIds:[b],skipOtherMentions:true};
+  const x=setup([
+    {user:a,room:r,since:999000,receiveMode:'selected',syncOwn:true,filters,wechat:{owner:'owner1',bot:'bot1',token:'secret1'}},
+    {user:a,room:s,since:999001,receiveMode:'mentions',syncOwn:false,wechat:{owner:'owner2',bot:'bot2',token:'secret2'}},
+  ]);
+  x.allowed.add(s+a);
+  assert.equal((await x.hub.eligibility('a',s)).needsUnification,true);
+  assert.equal(x.hub.leases().length,2);
+  await assert.rejects(x.hub.unify('a',s,false),{code:'CONSENT_REQUIRED'});
+  await assert.rejects(x.hub.unify('b',r,true),{code:'NOT_BOUND'});
+  const picked=await x.hub.unify('a',s,true);
+  assert.equal(picked.needsUnification,undefined);
+  assert.equal(x.hub.leases().length,1);
+  const first=await x.hub.status('a',r);
+  assert.equal(first.boundAt,999000);
+  assert.equal(first.receiveMode,'selected');
+  assert.equal(first.syncOwn,true);
+  assert.deepEqual(first.filters,filters);
+  const firstRoom=await x.hub.eligibility('a',r);
+  assert.equal(await x.hub.fromWechat('bot1',x.wx(1,'旧助手')),false);
+  assert.equal(await x.hub.fromWechat('bot2',x.wx(2,`#${firstRoom.roomCode} 旧消息`,999999)),false);
+  assert.equal(await x.hub.fromWechat('bot2',x.wx(2,`#${firstRoom.roomCode} 新消息`)),true);
+  assert.equal(x.inbound.at(-1).room,r);
+});
+test('房间发到微信时，共用助手的会话连接，但各自过滤、分别标明去向',async()=>{
+  const old={owner:'owner1',bot:'bot1',token:'secret1'};
+  const x=setup([
+    {user:a,room:r,since:999000,receiveMode:'all',syncOwn:false,wechat:old},
+    {user:a,room:s,since:999000,receiveMode:'mentions',syncOwn:false,wechatBot:old.bot},
+    {user:b,room:r,since:999000,receiveMode:'mentions',syncOwn:false,wechat:{owner:'owner2',bot:'bot2',token:'secret2'}},
+    {user:c,room:s,since:999000,receiveMode:'mentions',syncOwn:false,wechat:{owner:'owner3',bot:'bot3',token:'secret3'}},
+  ]);
+  x.allowed.add(s+a);
+  const rCode=(await x.hub.eligibility('a',r)).roomCode;
+  const sCode=(await x.hub.eligibility('a',s)).roomCode;
+  assert.equal(await x.hub.fromWechat('bot1',x.wx(1,`#${rCode} 开始收发`)),true);
+  await x.hub.fromMatrix(r,x.mx(b,{body:'第一间消息'},undefined,r,'$first'));
+  await x.hub.fromMatrix(s,x.mx(c,{body:'没提及所以略过'},undefined,s,'$skip'));
+  await x.hub.fromMatrix(s,x.mx(c,{body:'第二间消息','m.mentions':{user_ids:[a]}},undefined,s,'$second'));
+  assert.deepEqual(x.outbound.map(item=>[item.recipient,item.context,item.body]),[
+    ['owner1','ctx1',`小家子（房间号 ${rCode}）· 小树\n第一间消息`],
+    ['owner1','ctx1',`其他房间（房间号 ${sCode}）· 小河\n第二间消息`],
+  ]);
 });
