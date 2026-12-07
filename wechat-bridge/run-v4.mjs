@@ -33,14 +33,14 @@ try{
     let enabledRooms=0;
     // 兼容旧版仅存房间 ID 的开通记录；新版也可保存原静态房间的开关。
     for(const value of registered){
-      const {room,enabled,since}=typeof value==='string'?{room:value,enabled:true,since:0}:value??{};
+      const {room,enabled,since,wideSince}=typeof value==='string'?{room:value,enabled:true,since:0}:value??{};
       if(typeof room!=='string'||!/^![a-zA-Z0-9._~=-]+(?::(?:matrix\.)?pingxingxian\.space)?$/.test(room)||
-        seen.has(room)||typeof enabled!=='boolean'||!Number.isSafeInteger(since)||since<0)throw Error('Bad registered room');
+        seen.has(room)||typeof enabled!=='boolean'||!Number.isSafeInteger(since)||since<0||(wideSince!==undefined&&(!enabled||!Number.isSafeInteger(wideSince)||wideSince<since)))throw Error('Bad registered room');
       seen.add(room);
-      if(rooms.has(room))rooms.set(room,{...rooms.get(room),enabled,since});
+      if(rooms.has(room))rooms.set(room,{...rooms.get(room),enabled,since,wideSince});
       else if(enabled){
         if(++enabledRooms>maxRooms)throw Error('Too many self-service rooms');
-        rooms.set(room,{bot,token,enabled,selfManaged:true,since});
+        rooms.set(room,{bot,token,enabled,selfManaged:true,since,wideSince});
       }
     }
     setup={bot,token,maxRooms,repository};

@@ -49,7 +49,7 @@ export function startWorkers(hub,matrix,wechat,rooms,{logger=()=>{},tickMs=1000}
           senders.add(cfg.bot);
           for(const e of timeline?.events??[]){
             if(stopped||rooms.get(room)!==cfg)break;
-            if(!senders.has(e.sender)||(cfg.since??0)>e.origin_server_ts)continue;
+            if((!senders.has(e.sender)&&!(cfg.wideSince!==undefined&&hub.roomHuman?.(e.sender)))||(cfg.since??0)>e.origin_server_ts)continue;
             const clear=await matrix.decode(room,cfg,e,r.keysSynced);
             if(clear)await hub.fromMatrix(room,clear);
           }

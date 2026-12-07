@@ -10,7 +10,7 @@ test('room owner toggles a room via HTTP without changing access or history sett
   const room='!private', other='!other';
   const members=new Map([[owner,'join'],[member,'join']]);
   let encrypted=false, inviteCount=0, joinCount=0, qrCount=0;
-  const rooms=new Map(), saved=[];
+  const rooms=new Map(), saved=[], notices=[];
   const reply=(value,status=200)=>new Response(JSON.stringify(value),{status});
   const http=async (url,opts)=>{
     const u=new URL(url), path=decodeURIComponent(u.pathname), who=opts.headers.Authorization.slice(7);
@@ -36,6 +36,7 @@ test('room owner toggles a room via HTTP without changing access or history sett
       assert.equal(members.get(bot),'invite');
       joinCount++; members.set(bot,'join'); return reply({room_id:room});
     }
+    if(path.includes('/send/m.room.message/wechat-scope-')){notices.push(JSON.parse(opts.body));return reply({event_id:'$notice'});}
     throw Error(path);
   };
   const matrix=makeMatrixV4(rooms,http,{bot,token:'bridge',maxRooms:32,repository:{save:ids=>saved.push(ids)}});
@@ -79,6 +80,13 @@ test('room owner toggles a room via HTTP without changing access or history sett
   assert.equal(inviteCount,1);
   assert.equal(joinCount,1);
   assert.equal((await post('scan',{room,consent:true},'member'))[0],201);
+  assert.equal((await post('room-forward',{room,enabled:true},'member'))[0],403);
+  assert.equal(notices.length,0);
+  assert.equal((await post('room-forward',{room,enabled:true}))[1].wide,true);
+  assert.match(notices[0].body,/转发至已绑定成员的微信/);
+  assert.equal(saved.at(-1)[0].wideSince,matrix.wideSince(room));
+  assert.equal((await post('room-forward',{room,enabled:false}))[0],200);
+  assert.equal(matrix.wideSince(room),undefined);
   members.set(member,'leave');
   assert.equal(await matrix.permitted(room,member),false);
   members.set(bot,'leave');

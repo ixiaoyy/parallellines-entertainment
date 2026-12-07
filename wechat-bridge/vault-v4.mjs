@@ -28,7 +28,7 @@ export function bindingVault(file,key,scope='pingx-wechat-binding-v4') {
       // 同一账号的多房绑定需要逐房读取；旧进程不得把新数据当成单房处理。
       const multi=bindings&&new Set(rows.map(row=>row.user)).size!==rows.length;
       // 新版每个助手只保存一份授权，跨房订阅通过 wechatBot 引用它。
-      const shared=bindings&&rows.some(row=>row.wechatBot!==undefined||row.relayFrom!==undefined);
+      const shared=bindings&&rows.some(row=>row.wechatBot!==undefined||row.relayFrom!==undefined||row.alias!==undefined);
       const v=shared?4:multi?3:bindings&&rows.some(row=>row.filters!==undefined)?2:1;
       const packet={v,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')};
       const tmp=file+'.'+randomUUID();

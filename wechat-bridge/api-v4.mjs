@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { BindingError } from './bindings-v4.mjs';
 
-const labels={SIGN_IN:401,ROOM_NOT_ALLOWED:403,ALREADY_BOUND:409,WECHAT_BOT_REUSED:409,ROOM_REQUIRED:400,WECHAT_ALREADY_CONNECTED:409,WECHAT_CHOICE_REQUIRED:409,SCAN_IN_PROGRESS:409,SCAN_EXPIRED:410,CAPACITY:429,
+const labels={SIGN_IN:401,ROOM_NOT_ALLOWED:403,ALREADY_BOUND:409,WECHAT_BOT_REUSED:409,ROOM_REQUIRED:400,BAD_ALIAS:400,ALIAS_TAKEN:409,WECHAT_ALREADY_CONNECTED:409,WECHAT_CHOICE_REQUIRED:409,SCAN_IN_PROGRESS:409,SCAN_EXPIRED:410,CAPACITY:429,
   ROOM_ENCRYPTED:409,ROOM_SETUP_BUSY:409,ROOM_SETUP_FAILED:409,CONSENT_REQUIRED:400,BAD_CODE:400,SCAN_CANCELLED:409,BAD_AUTHORIZATION:502,BAD_QR:502,NOT_BOUND:404,BAD_PREFERENCE:400};
 async function body(request) {
   if(request.headers['content-type']?.split(';')[0]!=='application/json')throw new BindingError('BAD_BODY');
@@ -22,7 +22,7 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
       res.end(JSON.stringify(data));
     };
     const [path,rawQuery]=req.url?.split('?',2)??[];
-    if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences'&&path!==prefix+'/room-config'&&path!==prefix+'/sender-options'&&path!==prefix+'/attach'&&path!==prefix+'/unify')return send(404,{code:'NOT_FOUND'});
+    if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences'&&path!==prefix+'/room-config'&&path!==prefix+'/sender-options'&&path!==prefix+'/attach'&&path!==prefix+'/unify'&&path!==prefix+'/alias'&&path!==prefix+'/room-forward')return send(404,{code:'NOT_FOUND'});
     if(req.headers.origin&&req.headers.origin!==allowedOrigin)return send(403,{code:'BAD_ORIGIN'});
     if(req.headers.origin===allowedOrigin&&allowedOrigin){
       res.setHeader('access-control-allow-origin',allowedOrigin);
@@ -47,9 +47,11 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
         const data=await body(req);
         if(path===prefix+'/preferences')return send(200,await hub.preferences(token,data.receiveMode,data.syncOwn,data.filters,data.room));
         if(path===prefix+'/attach')return send(200,await hub.attach(token,data.room,data.consent));
+        if(path===prefix+'/alias')return send(200,await hub.setAlias(token,data.room,data.alias));
         if(path===prefix+'/unify')return send(200,await hub.unify(token,data.room,data.consent));
         if(path===prefix+'/cancel'){await hub.cancel(token,data.id);return send(200,{status:'cancelled'});}
         if(path===prefix+'/eligibility')return send(200,await hub.eligibility(token,data.room));
+        if(path===prefix+'/room-forward')return send(200,await hub.setWide(token,data.room,data.enabled));
         if(path===prefix+'/room-config'){
           // 旧前端的 consent:true 仍可开启；新版使用显式布尔开关。
           if(Object.keys(data).length!==2||!Object.hasOwn(data,'room'))throw new BindingError('BAD_BODY');

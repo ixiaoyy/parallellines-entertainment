@@ -8,11 +8,11 @@ const API = "/_pingx/wechat/v1";
 type ReceiveMode = "all" | "mentions" | "selected";
 interface ReceiveFilters { senderIds: string[]; skipOtherMentions: boolean }
 interface SenderOption { id: string; name: string; ai: boolean }
-interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean; filters?: ReceiveFilters }
+interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean; filters?: ReceiveFilters; alias?: string }
 const DEFAULT_FILTERS: ReceiveFilters = { senderIds: [], skipOtherMentions: false };
 const MAX_SENDERS = 24;
 interface Scan { id: string; qr: string; expires: number }
-interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; canReuseWechat?: boolean; needsUnification?: boolean; roomCode?: string; needsWechatMessage?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
+interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; wide?: boolean; canReuseWechat?: boolean; needsUnification?: boolean; roomCode?: string; needsWechatMessage?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
 
 function call<T>(client: MatrixClient, method: Method, path: string, body: Record<string, unknown> | undefined, signal?: AbortSignal, query?: Record<string, string>): Promise<T> {
@@ -24,8 +24,8 @@ function call<T>(client: MatrixClient, method: Method, path: string, body: Recor
 }
 
 /** 只在打开选人模式时读取本房候选；实际可选范围由微信桥验证。 */
-function WechatSenderChoices({ client, roomId, selected, onChange }: {
-    client: MatrixClient; roomId: string; selected: string[]; onChange: (ids: string[]) => void;
+function WechatSenderChoices({ client, roomId, selected, wide, onChange }: {
+    client: MatrixClient; roomId: string; selected: string[]; wide: boolean; onChange: (ids: string[]) => void;
 }): JSX.Element {
     const [options, setOptions] = useState<SenderOption[]>();
     const [failed, setFailed] = useState(false);
@@ -36,7 +36,7 @@ function WechatSenderChoices({ client, roomId, selected, onChange }: {
             .then(result => { if (!controller.signal.aborted) setOptions(result.senders); },
                   () => { if (!controller.signal.aborted) setFailed(true); });
         return () => controller.abort();
-    }, [client, roomId, retry]);
+    }, [client, roomId, wide, retry]);
     if (failed) return <p>无法读取发送者。 <button type="button" onClick={() => {
         setFailed(false); setRetry(n => n + 1);
     }}>重试</button></p>;
@@ -59,7 +59,7 @@ function WechatSenderChoices({ client, roomId, selected, onChange }: {
     };
     return <>
         <div className="mx_TavernWechatBinding_senders">
-            {group(false, "已绑定成员") ?? <p>暂无其他已绑定成员。</p>}
+            {group(false, wide ? "房间成员" : "已绑定成员") ?? <p>{wide ? "暂无其他可选成员。" : "暂无其他已绑定成员。"}</p>}
             {group(true, "房间 AI")}
         </div>
         {selected.length >= MAX_SENDERS && <p>最多选 {MAX_SENDERS} 个发送者。</p>}
@@ -168,6 +168,18 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         } finally { setBusy(false); }
     };
 
+    // 扩大到全房间由房主单独开启；普通成员只决定是否在自己的微信接收。
+    const toggleRoomForward = async (enabled: boolean): Promise<void> => {
+        if (busy) return;
+        setBusy(true);
+        try {
+            const result = await call<Eligibility>(client, Method.Post, "/room-forward", { room: roomId, enabled });
+            setEligibility(result);
+            setNotice(enabled ? "已开启，并在房间里发出了提示。" : "已恢复仅转发已绑定成员的消息。");
+        } catch { setNotice("未能更新房间转发范围，请稍后重试。"); }
+        finally { setBusy(false); }
+    };
+
     const begin = async (): Promise<void> => {
         if (busy) return;
         setBusy(true);
@@ -224,6 +236,20 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         } catch { setNotice("没有解除成功，请重试。"); }
         finally { setBusy(false); }
     };
+    const saveAlias = async (alias: string): Promise<void> => {
+        if (busy) return;
+        setBusy(true);
+        try {
+            const result = await call<{ binding: PairState }>(client, Method.Post, "/alias", { room: roomId, alias });
+            setEligibility({ ...eligibility, binding: result.binding });
+            setNotice(result.binding.alias ? "微信发送别名已保存。" : "已清除别名，可以用房间名发送。");
+        } catch (error) {
+            const detail = error as { data?: { code?: string } };
+            setNotice(detail?.data?.code === "ALIAS_TAKEN" ? "你的其他房间已经用了这个别名。"
+                : detail?.data?.code === "BAD_ALIAS" ? "别名最多 16 个字，不含空格。可用文字、数字、下划线和短横线。"
+                    : "保存别名失败，请重试。");
+        } finally { setBusy(false); }
+    };
     const filters = eligibility.binding?.filters ?? DEFAULT_FILTERS;
     const update = async (mode: ReceiveMode, own: boolean, nextFilters = filters): Promise<void> => {
         if (!eligibility.binding) return;
@@ -240,7 +266,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
     const ranges: ReadonlyArray<{ value: ReceiveMode; label: string; detail: string }> = [
         { value: "mentions", label: "只收 @ 我", detail: "只有可转发消息明确 @ 你才会发到微信。" },
         { value: "selected", label: "只收我选的人和 AI", detail: "没选中的发送者，即使 @ 你也不发。" },
-        { value: "all", label: "接收全部可转发消息", detail: "接收已绑定成员的新文字，不自动接收 AI。" },
+        { value: "all", label: "接收全部可转发消息", detail: eligibility.wide ? "接收房间成员的新文字，不自动接收 AI。" : "接收已绑定成员的新文字，不自动接收 AI。" },
     ];
     const summary = mode === "selected"
         ? filters.senderIds.length ? `只收选中的 ${filters.senderIds.length} 位发送者` : "还没有选择发送者"
@@ -260,7 +286,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 </label>)}
             </div>
             <p className="mx_TavernWechatBinding_note">{ranges.find(range => range.value === mode)?.detail}</p>
-            {mode === "selected" && (open || inDialog) && <WechatSenderChoices client={client} roomId={roomId} selected={filters.senderIds}
+            {mode === "selected" && (open || inDialog) && <WechatSenderChoices client={client} roomId={roomId} wide={!!eligibility.wide} selected={filters.senderIds}
                 onChange={senderIds => void update(mode, own, { ...filters, senderIds })} />}
         </fieldset>
         <fieldset disabled={busy}>
@@ -286,6 +312,15 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                     {eligibility.enabled ? "关闭微信转发" : "开启微信绑定"}
                 </button>
             )}
+            {inDialog && eligibility.canConfigure && eligibility.enabled && (
+                <div className="mx_TavernWechatBinding_route">
+                    <strong>房间消息转发</strong>
+                    <p>{eligibility.wide ? "已允许转发房间成员的新文字。" : "当前只转发已绑定成员的消息。开启后会在房间提示，其他成员不用扫码。"}</p>
+                    <button type="button" disabled={busy} onClick={() => void toggleRoomForward(!eligibility.wide)}>
+                        {eligibility.wide ? "恢复仅转发已绑定成员" : "转发房间新消息"}
+                    </button>
+                </div>
+            )}
             {eligibility.encrypted && <p>此房间暂无法启用加密转发。</p>}
             {eligibility.waitingForKeys && <p>部分加密消息暂时无法转发。</p>}
             {!eligibility.allowed && !eligibility.encrypted && (
@@ -296,18 +331,26 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 {eligibility.allowed && eligibility.needsWechatMessage && <p>{eligibility.roomCode
                     ? "请先按下方格式从微信发一条消息，让助手能给你回消息。"
                     : "请先在微信助手里发一条消息，让它能给你回消息。"}</p>}
-                {eligibility.roomCode && <div className="mx_TavernWechatBinding_route">
+                <div className="mx_TavernWechatBinding_route">
                     <strong>从微信发到本房间</strong>
-                    <p>消息开头写 <code>#{eligibility.roomCode}</code> 再加正文。</p>
-                    <button type="button" onClick={() => {
+                    <p>例如：<code>{eligibility.binding.alias || client.getRoom(roomId)?.name || "房间名"} 今晚见</code></p>
+                    <form key={eligibility.binding.alias ?? ""} onSubmit={event => {
+                        event.preventDefault();
+                        void saveAlias(String(new FormData(event.currentTarget).get("alias") ?? ""));
+                    }}>
+                        <label>微信发送别名 <input name="alias" maxLength={32} defaultValue={eligibility.binding.alias}
+                            placeholder="留空用房间名" disabled={busy} /></label>
+                        <button type="submit" disabled={busy}>保存</button>
+                    </form>
+                    {eligibility.roomCode && <p>也可用 <code>#{eligibility.roomCode}</code> 加正文。 <button type="button" onClick={() => {
                         if (!navigator.clipboard) {
                             setNotice("请手动选取房间号。");
                             return;
                         }
                         void navigator.clipboard.writeText("#" + eligibility.roomCode + " ")
                             .then(() => setNotice("已复制房间号。"), () => setNotice("复制失败，请手动选取房间号。"));
-                    }}>复制房间号</button>
-                </div>}
+                    }}>复制房间号</button></p>}
+                </div>
                 {eligibility.allowed && eligibility.needsUnification && <div className="mx_TavernWechatBinding_route">
                     <strong>统一微信助手</strong>
                     <p>如本房间的微信助手能正常使用，可以让其他已绑定房间也用它。各房间的接收偏好不变。</p>

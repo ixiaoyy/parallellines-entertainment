@@ -8,6 +8,7 @@ function setup(rows=[]){
   const inbound=[],outbound=[],allowed=new Set([r+a,r+b,s+c,r+d]);
   const matrix={whoami:async x=>({a,b,c,d})[x],permitted:async(room,user)=>allowed.has(room+user),
     isRoomBot:(room,sender)=>sender===bot,send:async (room,item)=>inbound.push({room,...item}),
+    roomRouteName:async room=>room===r?'小家子':'另一间房',
     messageNames:async(room,user)=>({roomName:room===r?'小家子':'其他房间',senderName:{[a]:'小脚丫',[b]:'小树',[c]:'小河'}[user]})};
   const wechat={start:async()=>{const challenge=String(++id);return {challenge,content:'qr-'+challenge};},
     status:async qr=>({status:'confirmed',credentials:{owner:'owner'+qr.challenge,bot:'bot'+qr.challenge,token:'secret'+qr.challenge}}),
@@ -268,4 +269,46 @@ test('房间发到微信时，共用助手的会话连接，但各自过滤、�
     ['owner1','ctx1',`小家子（房间号 ${rCode}）· 小树\n第一间消息`],
     ['owner1','ctx1',`其他房间（房间号 ${sCode}）· 小河\n第二间消息`],
   ]);
+});
+test('微信可以用带空格分隔的实际房间名、别名或房间号，重名不误发',async()=>{
+  const x=setup();x.allowed.add(s+a);await x.enroll('a',r);await x.hub.attach('a',s,true);
+  let n=0;
+  const send=text=>x.hub.fromWechat('bot1',{...x.wx(1,text),message_id:++n});
+  await assert.rejects(x.hub.setAlias('a',r,'两个 字'),{code:'BAD_ALIAS'});
+  assert.equal((await x.hub.setAlias('a',r,'家')).binding.alias,'家');
+  await assert.rejects(x.hub.setAlias('a',s,'家'),{code:'ALIAS_TAKEN'});
+  assert.equal(await send('家   今晚见'),true);
+  x.matrix.roomRouteName=async room=>room===r?'小家子':'学习 讨论';
+  assert.equal(await send('学习 讨论   要看资料'),true);
+  x.matrix.roomRouteName=async()=> '小家子';
+  assert.equal(await send('小家子 吃饭了吗'),false);
+  assert.equal(await send('#'+(await x.hub.eligibility('a',s)).roomCode+' 用房间号'),true);
+  assert.deepEqual(x.inbound.map(({room,body})=>[room,body]),[[r,'今晚见'],[s,'要看资料'],[s,'用房间号']]);
+  await x.hub.setAlias('a',r,'');
+  assert.equal((await x.hub.status('a',r)).alias,undefined);
+});
+test('房主扩大房间转发后可收未绑定成员的新文字，自己的默认不回推',async()=>{
+  const x=setup();
+  let since;
+  x.matrix.wideSince=()=>since;
+  x.matrix.setWide=async(_token,_room,user,enabled)=>{
+    if(user!==a)return 'ROOM_NOT_ALLOWED';
+    since=enabled?1000010:undefined;
+    return null;
+  };
+  x.matrix.messageNames=async()=>({roomName:'小家子',senderName:'发言人'});
+  await x.enroll('a',r);
+  await x.hub.fromWechat('bot1',x.wx(1,'激活'));
+  await x.hub.fromMatrix(r,x.mx(d,{},undefined,r,'$before'));
+  assert.deepEqual(x.outbound,[]);
+  await assert.rejects(x.hub.setWide('d',r,true),{code:'ROOM_NOT_ALLOWED'});
+  await x.hub.setWide('a',r,true);
+  x.advance(20);
+  await x.hub.fromMatrix(r,x.mx(d,{},1000009,r,'$history'));
+  await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$self'));
+  await x.hub.fromMatrix(r,x.mx(d,{},undefined,r,'$live'));
+  assert.equal(x.outbound.length,1);
+  await x.hub.setWide('a',r,false);
+  await x.hub.fromMatrix(r,x.mx(d,{},undefined,r,'$off'));
+  assert.equal(x.outbound.length,1);
 });

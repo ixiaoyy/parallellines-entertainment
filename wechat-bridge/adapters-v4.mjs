@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { json, matrixOrigin, tencentOrigin, wechatOrigin, wxClient, wxHeaders } from './bridge.mjs';
 
 export function makeWechatV4(http=fetch) {
@@ -103,14 +104,51 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
     const cfg=rooms.get(room);
     return cfg?.enabled===true?(cfg.since??0):null;
   }
+  // 广域转发是房主另一次明确开通，旧房间不会因升级而扩大范围。
+  function saveRoom(room,cfg){
+    const next=new Map(rooms).set(room,cfg);
+    selfService.repository.save([...next].flatMap(([id,r])=>
+      r.selfManaged&&!r.enabled||r.since===undefined?[]:[{room:id,enabled:r.enabled,since:r.since,...(r.wideSince!==undefined?{wideSince:r.wideSince}:{})}]));
+  }
+  async function sendMatrix(room,cfg,mode,id,content){
+    const payload=mode==='encrypted'?await crypto.encode(cfg,room,content):content;
+    if(rooms.get(room)!==cfg)throw Error('ROOM_NOT_ALLOWED');
+    const type=mode==='encrypted'?'m.room.encrypted':'m.room.message';
+    const result=await request(cfg.token,'/rooms/'+enc(room)+'/send/'+type+'/'+enc(id),
+      {method:'PUT',body:JSON.stringify(payload)});
+    if(typeof result.event_id!=='string'||!result.event_id.startsWith('$'))throw Error('No Matrix event ID');
+  }
   let changing=false, lastOpened=0;
   return {
     roomSince,
+    wideSince:room=>rooms.get(room)?.wideSince,
     ...(selfService?{
       async roomSettings(token,room,user){
         const owner=await ownerState(token,room,user);
-        return {enabled:roomSince(room)!==null,canConfigure:!!owner,encrypted:!!owner?.algorithm&&!canEncrypt(owner.algorithm),
+        return {enabled:roomSince(room)!==null,canConfigure:!!owner,...(rooms.get(room)?.wideSince!==undefined?{wide:true}:{}),encrypted:!!owner?.algorithm&&!canEncrypt(owner.algorithm),
           ...(missingKeys.has(room)?{waitingForKeys:true}:{})};
+      },
+      async setWide(token,room,user,enabled){
+        if(changing)return 'ROOM_SETUP_BUSY';
+        changing=true;
+        try{
+          const owner=await ownerState(token,room,user), cfg=rooms.get(room);
+          if(!owner||!cfg?.enabled)return 'ROOM_NOT_ALLOWED';
+          if(enabled===(cfg.wideSince!==undefined))return null;
+          if(enabled){
+            const mode=await roomMode(room,cfg);
+            if(!mode||mode!==(owner.algorithm?'encrypted':'plain'))return 'ROOM_NOT_ALLOWED';
+            // 通知成功后才扩大范围；加密房间的提示也走加密发送。
+            await sendMatrix(room,cfg,mode,'wechat-scope-'+randomUUID(),{msgtype:'m.notice',
+              body:'本房间已允许将新文字消息转发至已绑定成员的微信。不会转发历史消息。'});
+            const fresh=await ownerState(token,room,user);
+            if(!fresh||fresh.algorithm!==owner.algorithm)return 'ROOM_NOT_ALLOWED';
+          }
+          const next={...cfg,since:cfg.since??0,wideSince:enabled?Math.max(Date.now(),cfg.since??0,(cfg.wideSince??0)+1):undefined};
+          saveRoom(room,next);
+          rooms.set(room,next);
+          return null;
+        }finally{changing=false;}
       },
       async setRoom(token,room,user,enabled){
         if(changing)return 'ROOM_SETUP_BUSY';
@@ -125,7 +163,7 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
           const count=[...rooms.values()].filter(cfg=>cfg.selfManaged&&cfg.enabled).length;
           if(enabled&&!old?.enabled&&(old?.selfManaged||!old)&&count>=selfService.maxRooms)return 'CAPACITY';
           const cfg={...(old??{bot:selfService.bot,token:selfService.token,selfManaged:true}),
-            enabled,since:enabled?Math.max(Date.now(),lastOpened+1,(old?.since??0)+1):(old.since??0)};
+            enabled,wideSince:undefined,since:enabled?Math.max(Date.now(),lastOpened+1,(old?.since??0)+1):(old.since??0)};
           if(enabled){
             const who=await request(cfg.token,'/account/whoami');
             if(who.user_id!==cfg.bot)return 'ROOM_SETUP_FAILED';
@@ -143,10 +181,7 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
             if(!fresh||fresh.algorithm!==owner.algorithm||current.membership!=='join')return 'ROOM_NOT_ALLOWED';
           }
           // 只持久化开关与时间，不保存成员令牌；关闭的自助房间不占启用名额。
-          const next=new Map(rooms).set(room,cfg);
-          selfService.repository.save([...next].flatMap(([id,r])=>r.selfManaged
-            ?r.enabled?[{room:id,enabled:true,since:r.since??0}]:[]
-            :r.since!==undefined?[{room:id,enabled:r.enabled,since:r.since}]:[]));
+          saveRoom(room,cfg);
           missingKeys.delete(room);
           if(enabled)lastOpened=cfg.since;
           if(!enabled&&cfg.selfManaged)rooms.delete(room);
@@ -169,7 +204,7 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
       try{return (await state(cfg,room,'m.room.member',user)).membership==='join';}
       catch(e){if([401,403,404].includes(e.status))return false;throw e;}
     },
-    async senderOptions(room,token,boundUsers){
+    async senderOptions(room,token,boundUsers,includeMember){
       const [roles,members]=await Promise.all([
         aiRoles(token),
         json(api+'/rooms/'+enc(room)+'/joined_members',{headers:{Authorization:'Bearer '+token}},8000,http,1024*1024)
@@ -177,7 +212,8 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
       if(!members.joined||typeof members.joined!=='object'||Array.isArray(members.joined)){
         throw Error('INVALID_MATRIX_ROOM_MEMBERS');
       }
-      return [...new Set([...boundUsers,...roles.keys()])].filter(id=>Object.hasOwn(members.joined,id))
+      const membersInScope=includeMember?Object.keys(members.joined).filter(includeMember):boundUsers;
+      return [...new Set([...membersInScope,...roles.keys()])].filter(id=>Object.hasOwn(members.joined,id))
         .map(id=>{
           const member=members.joined[id], role=roles.get(id);
           if(!member||typeof member!=='object')throw Error('INVALID_MATRIX_ROOM_MEMBER');
@@ -200,6 +236,12 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
           return null;
         });
       return event?.event_id===id&&(!event.room_id||event.room_id===room)?event.sender:null;
+    },
+    async roomRouteName(room){
+      const cfg=rooms.get(room);
+      if(!cfg)return null;
+      const value=await state(cfg,room,'m.room.name').catch(e=>{if(e.status===404)return {};throw e;});
+      return rooms.get(room)===cfg?displayLine(value.name):null;
     },
     async messageNames(room,user){
       const cfg=rooms.get(room);
@@ -225,13 +267,7 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
       const content={msgtype:'m.text',body:label+'\n'+item.body,format:'org.matrix.custom.html',
         formatted_body:'<strong>'+html(label)+'</strong><br>'+html(item.body).replace(/\r\n|[\r\n]/g,'<br>'),
         'space.pingxingxian.wechat':{author:item.author,body:item.body}};
-      const payload=mode==='encrypted'?await crypto.encode(cfg,room,content):content;
-      // 加密失败直接停止；不将明文发送到加密房间，也不让已关闭的房间继续发送。
-      if(rooms.get(room)!==cfg)throw Error('ROOM_NOT_ALLOWED');
-      const type=mode==='encrypted'?'m.room.encrypted':'m.room.message';
-      const r=await request(cfg.token,'/rooms/'+enc(room)+'/send/'+type+'/'+enc(item.id),
-        {method:'PUT',body:JSON.stringify(payload)});
-      if(typeof r.event_id!=='string'||!r.event_id.startsWith('$'))throw Error('No Matrix event ID');
+      await sendMatrix(room,cfg,mode,item.id,content);
     },
     async decode(room,cfg,event,keysSynced=true){
       const mode=await roomMode(room,cfg);
