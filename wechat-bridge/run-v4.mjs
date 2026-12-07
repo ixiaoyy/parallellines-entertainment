@@ -10,8 +10,8 @@ import { startWorkers } from './workers-v4.mjs';
 const path=process.env.PINGX_WECHAT_CONFIG;
 if(!path)throw Error('Missing PINGX_WECHAT_CONFIG');
 try{
-  const {rooms:configured,keyFile,port=3086}=JSON.parse(readFileSync(path,'utf8'));
-  if(!Array.isArray(configured)||!configured.length||typeof keyFile!=='string')throw Error('Bad config');
+  const {rooms:configured,keyFile,port=3086,selfService}=JSON.parse(readFileSync(path,'utf8'));
+  if(!Array.isArray(configured)||(!configured.length&&!selfService)||typeof keyFile!=='string')throw Error('Bad config');
   const rooms=new Map();
   for(const {room,bot,token,enabled} of configured){
     if(typeof room!=='string'||!room.startsWith('!')||!/^@wechat-bridge-[a-f0-9]{8}:matrix\.pingxingxian\.space$/.test(bot)||
@@ -19,7 +19,23 @@ try{
     rooms.set(room,{bot,token,enabled});
   }
   const key=readFileSync(keyFile);
-  const matrix=makeMatrixV4(rooms),wechat=makeWechatV4();
+  // 自助入口只复用一个单独配置的非管理员机器人；凭据不会写入房间登记。
+  let setup;
+  if(selfService!==undefined){
+    const {bot,token,maxRooms=32}=selfService;
+    if(!/^@wechat-bridge-[a-f0-9]{8}:matrix\.pingxingxian\.space$/.test(bot)||
+      typeof token!=='string'||!token||[...rooms.values()].some(row=>row.bot===bot||row.token===token)||
+      !Number.isInteger(maxRooms)||maxRooms<1||maxRooms>32)throw Error('Bad self-service config');
+    const repository=bindingVault(join(dirname(path),'rooms.enc.json'),key,'pingx-wechat-rooms-v4');
+    const registered=repository.load();
+    if(registered.length>maxRooms)throw Error('Too many self-service rooms');
+    for(const room of registered){
+      if(typeof room!=='string'||!/^![a-zA-Z0-9._~=-]+(?::(?:matrix\.)?pingxingxian\.space)?$/.test(room)||rooms.has(room))throw Error('Bad registered room');
+      rooms.set(room,{bot,token,enabled:true,selfManaged:true});
+    }
+    setup={bot,token,maxRooms,repository};
+  }
+  const matrix=makeMatrixV4(rooms,fetch,setup),wechat=makeWechatV4();
   const hub=makeBindings({matrix,wechat,repository:bindingVault(join(dirname(path),'bindings.enc.json'),key)});
   const qrcode=createRequire(import.meta.url)('qrcode');
   const srv=createBindingApi(hub,{prefix:'/_pingx/wechat/v1',allowedOrigin:'https://tavern.pingxingxian.space',

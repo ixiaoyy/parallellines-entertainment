@@ -1,12 +1,14 @@
 import React, { type JSX, useEffect, useState } from "react";
 import { type MatrixClient, Method } from "matrix-js-sdk/src/matrix";
+import Modal from "../../Modal";
+import BaseDialog from "../../components/views/dialogs/BaseDialog";
 import { isTavernClient } from "./RoomInvites";
 
 const API = "/_pingx/wechat/v1";
 type ReceiveMode = "all" | "mentions";
 interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean }
 interface Scan { id: string; qr: string; expires: number }
-interface Eligibility { allowed: boolean; binding: PairState | null }
+interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
 
 function call<T>(client: MatrixClient, method: Method, path: string, body: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<T> {
@@ -22,9 +24,26 @@ export function TavernWechatBinding(props: { client: MatrixClient; roomId: strin
     return <WechatBinding key={props.client.getUserId() + ":" + props.roomId} {...props} />;
 }
 
-function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: string }): JSX.Element | null {
+/** 从房间菜单打开独立流程，绑定目标始终是点击的房间，不依赖当前聊天视图。 */
+export function openTavernWechatBinding(client: MatrixClient, roomId: string): void {
+    Modal.createDialog(WechatBindingDialog, { client, roomId });
+}
+
+function WechatBindingDialog({ client, roomId, onFinished }: {
+    client: MatrixClient; roomId: string; onFinished: () => void;
+}): JSX.Element {
+    return <BaseDialog title="绑定微信" onFinished={onFinished}>
+        <div className="mx_Dialog_content"><WechatBinding client={client} roomId={roomId} inDialog /></div>
+    </BaseDialog>;
+}
+
+function WechatBinding({ client, roomId, inDialog = false }: {
+    client: MatrixClient; roomId: string; inDialog?: boolean;
+}): JSX.Element | null {
     const [eligibility, setEligibility] = useState<Eligibility>();
     const [open, setOpen] = useState(false);
+    const [eligibilityFailed, setEligibilityFailed] = useState(false);
+    const [setupConsent, setSetupConsent] = useState(false);
     const [consent, setConsent] = useState(false);
     const [receiveMode, setReceiveMode] = useState<ReceiveMode>('mentions');
     const [syncOwn, setSyncOwn] = useState(false);
@@ -38,7 +57,8 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
     useEffect(() => {
         const abort = new AbortController();
         void call<Eligibility>(client, Method.Post, "/eligibility", { room: roomId }, abort.signal)
-            .then(setEligibility, () => undefined);
+            .then(result => { if (!abort.signal.aborted) setEligibility(result); },
+                  () => { if (!abort.signal.aborted) setEligibilityFailed(true); });
         return () => abort.abort();
     }, [client, roomId]);
 
@@ -80,7 +100,33 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
         return () => { abort.abort(); clearTimeout(timer); };
     }, [client, scan, verify, submittedPin]);
 
-    if (!eligibility?.allowed && eligibility?.binding?.room !== roomId) return null;
+    if (!eligibility) return inDialog ? <p role="status">{eligibilityFailed ? "无法读取房间状态，请关闭后重试。" : "正在检查房间…"}</p> : null;
+
+    if (!eligibility.allowed && eligibility.binding?.room !== roomId) {
+        if (!inDialog) return null;
+        if (!eligibility.canConfigure) return <p>此房间尚未开启微信绑定。仅房主可为邀请制、未加密且历史仅加入后可见的房间开启。</p>;
+        // 开通仅接受房间配置，不等于成员授权自己的微信。个人转发仍要单独同意。
+        const configure = async (): Promise<void> => {
+            if (!setupConsent || busy) return;
+            setBusy(true);
+            setNotice("");
+            try {
+                setEligibility(await call<Eligibility>(client, Method.Post, "/room-config", { room: roomId, consent: true }));
+                setNotice("本房间已开启微信绑定。各成员可自行决定是否扫码授权。");
+            } catch {
+                setNotice("未能开启。请确认房间仍符合条件、你仍在房内且能邀请机器人，然后重试。");
+            } finally { setBusy(false); }
+        };
+        return <>
+            <p>开启后会邀请微信桥机器人加入本房间。只有主动授权的成员才会转发新文字，不同步历史。</p>
+            <label><input type="checkbox" checked={setupConsent} disabled={busy}
+                onChange={e => setSetupConsent(e.target.checked)} /> 我同意为当前房间开启微信绑定</label>
+            <p><button type="button" disabled={!setupConsent || busy} onClick={() => void configure()}>
+                {busy ? "正在开启…" : "开启微信绑定"}
+            </button></p>
+            <p aria-live="polite">{notice}</p>
+        </>;
+    }
 
     const begin = async (): Promise<void> => {
         if (!consent || busy) return;
@@ -142,8 +188,8 @@ function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: strin
             同步我在房间发的消息到微信</label>
     </fieldset>;
     return <div className="mx_TavernWechatBinding">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>绑定微信</button>
-        {open && <section aria-label="微信转发">
+        {!inDialog && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>绑定微信</button>}
+        {(open || inDialog) && <section className={inDialog ? "mx_TavernWechatBinding_inline" : undefined} aria-label="微信转发">
             {eligibility.binding?.room === roomId ? <>
                 <p>已绑定当前房间，只转发主动绑定成员的新文字。</p>
                 {preferences}

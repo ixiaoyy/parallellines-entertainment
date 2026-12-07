@@ -44,7 +44,17 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   }
   async function eligibility(token,room){
     const user=await actor(token);
-    return {allowed:roomId(room)&&!!await matrix.permitted(room,user),binding:view(byUser.get(user))??null};
+    const allowed=roomId(room)&&!!await matrix.permitted(room,user);
+    return {allowed,binding:view(byUser.get(user))??null,
+      ...(matrix.canConfigure?{canConfigure:!allowed&&roomId(room)&&!!await matrix.canConfigure(token,room,user)}:{})};
+  }
+  async function openRoom(token,room,consent){
+    const user=await actor(token);
+    if(consent!==true)fail('CONSENT_REQUIRED');
+    if(!roomId(room)||!matrix.openRoom)fail('ROOM_NOT_ALLOWED');
+    const error=await matrix.openRoom(token,room,user);
+    if(error)fail(error);
+    return {allowed:true,binding:view(byUser.get(user))??null,canConfigure:false};
   }
   async function begin(token,room,consent,receiveMode='mentions',syncOwn=false){
     const user=await actor(token);
@@ -185,7 +195,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
       });
     }));
   }
-  return {begin,confirm,cancel,unlink,eligibility,preferences,fromWechat,fromMatrix,
+  return {begin,confirm,cancel,unlink,eligibility,openRoom,preferences,fromWechat,fromMatrix,
     matrixSenders:room=>[...byRoom.get(room)??[]].map(b=>b.user),
     leases:()=>[...byUser.values()].map(b=>({lease:b.lease,credentials:{...b.wechat}})),
     hasLease:lease=>[...byUser.values()].some(b=>b.lease===lease),

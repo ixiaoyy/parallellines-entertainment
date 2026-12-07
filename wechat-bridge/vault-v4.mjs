@@ -1,8 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
-const aad=Buffer.from('pingx-wechat-binding-v4');
-
-export function bindingVault(file,key) {
+export function bindingVault(file,key,scope='pingx-wechat-binding-v4') {
+  const aad=Buffer.from(scope);
   if(!Buffer.isBuffer(key)||key.length!==32)throw Error('Invalid binding vault key');
   return {
     load(){

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { BindingError } from './bindings-v4.mjs';
 
 const labels={SIGN_IN:401,ROOM_NOT_ALLOWED:403,ALREADY_BOUND:409,SCAN_IN_PROGRESS:409,SCAN_EXPIRED:410,CAPACITY:429,
-  CONSENT_REQUIRED:400,BAD_CODE:400,SCAN_CANCELLED:409,BAD_AUTHORIZATION:502,BAD_QR:502,NOT_BOUND:404,BAD_PREFERENCE:400};
+  ROOM_SETUP_BUSY:409,ROOM_SETUP_FAILED:409,CONSENT_REQUIRED:400,BAD_CODE:400,SCAN_CANCELLED:409,BAD_AUTHORIZATION:502,BAD_QR:502,NOT_BOUND:404,BAD_PREFERENCE:400};
 async function body(request) {
   if(request.headers['content-type']?.split(';')[0]!=='application/json')throw new BindingError('BAD_BODY');
   const chunks=[];let bytes=0;
@@ -22,7 +22,7 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
       res.end(JSON.stringify(data));
     };
     const path=req.url?.split('?')[0];
-    if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences')return send(404,{code:'NOT_FOUND'});
+    if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences'&&path!==prefix+'/room-config')return send(404,{code:'NOT_FOUND'});
     if(req.headers.origin&&req.headers.origin!==allowedOrigin)return send(403,{code:'BAD_ORIGIN'});
     if(req.headers.origin===allowedOrigin&&allowedOrigin){
       res.setHeader('access-control-allow-origin',allowedOrigin);
@@ -44,6 +44,10 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
         if(path===prefix+'/preferences')return send(200,await hub.preferences(token,data.receiveMode,data.syncOwn));
         if(path===prefix+'/cancel'){await hub.cancel(token,data.id);return send(200,{status:'cancelled'});}
         if(path===prefix+'/eligibility')return send(200,await hub.eligibility(token,data.room));
+        if(path===prefix+'/room-config'){
+          if(Object.keys(data).length!==2||!Object.hasOwn(data,'room')||!Object.hasOwn(data,'consent'))throw new BindingError('BAD_BODY');
+          return send(200,await hub.openRoom(token,data.room,data.consent));
+        }
         if(path===prefix+'/scan'){
           const {qrContent,...session}=await hub.begin(token,data.room,data.consent,data.receiveMode,data.syncOwn);
           if(!renderQR)throw Error('QR_UNAVAILABLE');

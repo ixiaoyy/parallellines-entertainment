@@ -431,6 +431,50 @@ def room_header(source):
     return relative, data
 
 
+def room_list_wechat(source):
+    """房间列表菜单复用已有 ViewModel 动作，不让通用组件依赖 Tavern 或 Matrix 客户端。"""
+    vm = WEB + "viewmodels/room-list/RoomListItemViewModel.ts"
+    folder = ("packages/shared-components/src/room-list/VirtualizedRoomListView/"
+              "RoomListItemWrapper/RoomListItemView/")
+    view = folder + "RoomListItemView.tsx"
+    menu = folder + "RoomListItemMoreOptionsMenu.tsx"
+    model = replace_once(
+        source_file(source, vm),
+        'import { fetchUserStatus } from "../../utils/userStatus";',
+        'import { fetchUserStatus } from "../../utils/userStatus";\n'
+        'import { isTavernClient } from "../../utils/tavern-invite/RoomInvites";\n'
+        'import { openTavernWechatBinding } from "../../utils/tavern-invite/WechatBinding";',
+        vm,
+    )
+    model = replace_once(
+        model,
+        '    public onCopyRoomLink = (): void => {',
+        '    // 菜单指向该列表项的房间，邀请或已离开的房间不展示。\n'
+        '    public get onWechatBinding(): (() => void) | undefined {\n'
+        '        const { client, room } = this.props;\n'
+        '        if (!isTavernClient(client) || room.getMyMembership() !== KnownMembership.Join || room.isSpaceRoom()) {\n'
+        '            return undefined;\n'
+        '        }\n'
+        '        return () => openTavernWechatBinding(client, room.roomId);\n'
+        '    }\n\n'
+        '    public onCopyRoomLink = (): void => {',
+        vm,
+    )
+    view_data = replace_once(source_file(source, view), '    onCopyRoomLink: () => void;',
+                             '    onCopyRoomLink: () => void;\n    onWechatBinding?: () => void;', view)
+    menu_data = replace_once(
+        source_file(source, menu),
+        '            {snapshot.canCopyRoomLink && (',
+        '            {vm.onWechatBinding && (\n'
+        '                <MenuItem Icon={LinkIcon} label="绑定微信" onSelect={vm.onWechatBinding}\n'
+        '                    onClick={(evt) => evt.stopPropagation()} hideChevron={true} />\n'
+        '            )}\n'
+        '            {snapshot.canCopyRoomLink && (',
+        menu,
+    )
+    return [(vm, model), (view, view_data), (menu, menu_data)]
+
+
 def role_profile_header(source):
     """仅在精确匹配多人聊天室的两个角色身份时，在普通资料页名称下显示简介。"""
     relative = WEB + "components/views/right_panel/user_info/UserInfoHeaderView.tsx"
@@ -515,7 +559,7 @@ def plan(source):
     if directory.exists() or directory.is_symlink():
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), ready_view(source), invite_dialog(source), room_header(source),
-                         role_profile_header(source), space_panel(source)])
+                         role_profile_header(source), space_panel(source), *room_list_wechat(source)])
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_text(encoding="utf-8")
                  for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
                               "SakanaRoomContext.tsx", "WechatBinding.tsx")}
