@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check/apply the narrowly scoped Tavern overlay to a disposable official Element checkout."""
+"""Check/apply the narrowly scoped group chat overlay to a disposable official Element checkout."""
 
 import argparse
 from pathlib import Path
@@ -432,7 +432,7 @@ def room_header(source):
 
 
 def role_profile_header(source):
-    """只为 Tavern 的两个精确角色身份在普通资料页名称下加简介。"""
+    """仅在精确匹配多人聊天室的两个角色身份时，在普通资料页名称下显示简介。"""
     relative = WEB + "components/views/right_panel/user_info/UserInfoHeaderView.tsx"
     data = source_file(source, relative)
     data = replace_once(

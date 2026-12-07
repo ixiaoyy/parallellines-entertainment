@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# etkecc/baibot v2026.11.18.0；只针对这一个源码提交应用酒馆补丁。
+# etkecc/baibot v2026.11.18.0；多人聊天室的角色机器人补丁仅适用于此源码提交。
 FROM docker.io/rust:1.100.0-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates cmake git libsqlite3-dev libssl-dev pkg-config \

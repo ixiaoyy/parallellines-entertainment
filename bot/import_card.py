@@ -230,7 +230,7 @@ def role_config(profile, avatar, role, settings):
         value = card_addresses(value, name, "当前发言者")
         text.append(f"【{PROMPT_FIELDS[field]}】\n{value}")
     if role == SAKANA_ROLE:
-        # 语言是酒馆运行规则，不改写原卡或要求角色改变原有性格和称呼。
+        # 默认回复语言由多人聊天室规定，不改写原卡或要求角色改变原有性格和称呼。
         text.append("【酒馆回复语言】\n当前发言者未指定其他语言时，默认用简体中文回应，保留角色设定与说话风格。")
 
     config = {

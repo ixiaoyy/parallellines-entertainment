@@ -1602,7 +1602,7 @@ index a81afeca33b58dc2101cb0e9736cb6fd4a5dbcee..9ad419ff044d6214902c1559ea8aa752
 -            ));
 -        }
 -
-+        // 酒馆试用不挂载管理员命令，空管理员列表是正常配置。
++        // 多人聊天室的试用配置不挂载管理员命令，允许管理员列表为空。
          self.admin_pattern_regexes()?;
  
          Ok(())
