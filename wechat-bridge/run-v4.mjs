@@ -5,8 +5,10 @@ import { makeBindings } from './bindings-v4.mjs';
 import { makeWechatV4,makeMatrixV4 } from './adapters-v4.mjs';
 import { bindingVault } from './vault-v4.mjs';
 import { createBindingApi } from './api-v4.mjs';
+import { makeMatrixCrypto } from './matrix-crypto-v4.mjs';
 import { startWorkers } from './workers-v4.mjs';
 
+if(Number(process.versions.node.split('.')[0])<24)throw Error('WeChat bridge requires Node.js 24');
 const path=process.env.PINGX_WECHAT_CONFIG;
 if(!path)throw Error('Missing PINGX_WECHAT_CONFIG');
 try{
@@ -27,15 +29,31 @@ try{
       typeof token!=='string'||!token||[...rooms.values()].some(row=>row.bot===bot||row.token===token)||
       !Number.isInteger(maxRooms)||maxRooms<1||maxRooms>32)throw Error('Bad self-service config');
     const repository=bindingVault(join(dirname(path),'rooms.enc.json'),key,'pingx-wechat-rooms-v4');
-    const registered=repository.load();
-    if(registered.length>maxRooms)throw Error('Too many self-service rooms');
-    for(const room of registered){
-      if(typeof room!=='string'||!/^![a-zA-Z0-9._~=-]+(?::(?:matrix\.)?pingxingxian\.space)?$/.test(room)||rooms.has(room))throw Error('Bad registered room');
-      rooms.set(room,{bot,token,enabled:true,selfManaged:true});
+    const registered=repository.load(), seen=new Set();
+    let enabledRooms=0;
+    // 兼容旧版仅存房间 ID 的开通记录；新版也可保存原静态房间的开关。
+    for(const value of registered){
+      const {room,enabled,since}=typeof value==='string'?{room:value,enabled:true,since:0}:value??{};
+      if(typeof room!=='string'||!/^![a-zA-Z0-9._~=-]+(?::(?:matrix\.)?pingxingxian\.space)?$/.test(room)||
+        seen.has(room)||typeof enabled!=='boolean'||!Number.isSafeInteger(since)||since<0)throw Error('Bad registered room');
+      seen.add(room);
+      if(rooms.has(room))rooms.set(room,{...rooms.get(room),enabled,since});
+      else if(enabled){
+        if(++enabledRooms>maxRooms)throw Error('Too many self-service rooms');
+        rooms.set(room,{bot,token,enabled,selfManaged:true,since});
+      }
     }
     setup={bot,token,maxRooms,repository};
   }
-  const matrix=makeMatrixV4(rooms,fetch,setup),wechat=makeWechatV4();
+  // 现有机器人令牌即设备身份；不新增房间级配置或复用角色机器人的密钥。
+  const botTokens=new Map();
+  for(const {bot,token} of rooms.values()){
+    if(botTokens.has(bot)&&botTokens.get(bot)!==token)throw Error('Duplicate bot devices');
+    botTokens.set(bot,token);
+  }
+  const sdk=createRequire(import.meta.url)('@vector-im/matrix-bot-sdk');
+  const crypto=makeMatrixCrypto({stateDir:join(dirname(path),'matrix-crypto'),sdk});
+  const matrix=makeMatrixV4(rooms,fetch,setup,crypto),wechat=makeWechatV4();
   const hub=makeBindings({matrix,wechat,repository:bindingVault(join(dirname(path),'bindings.enc.json'),key)});
   const qrcode=createRequire(import.meta.url)('qrcode');
   const srv=createBindingApi(hub,{prefix:'/_pingx/wechat/v1',allowedOrigin:'https://tavern.pingxingxian.space',

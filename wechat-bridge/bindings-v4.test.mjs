@@ -96,4 +96,25 @@ test('仅识别 Matrix 原生 @ 我，可独立同步房间自发消息，微信
   await x.hub.preferences('b','all',false);
   await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$all'));
   assert.deepEqual(x.outbound.map(o=>o.account).sort(),['owner1','owner2']);
+});test('关闭保留绑定，重新开启不补发两个方向的旧消息',async()=>{
+  const x=setup();
+  let opened=0;
+  x.matrix.roomSince=()=>opened;
+  x.matrix.setRoom=async (_token,_room,_user,enabled)=>{opened=enabled?1000200:null; return null;};
+  await x.enroll('a',r); await x.enroll('b',r);
+  await x.hub.fromWechat('bot2',x.wx(2,'context'));
+  const older=x.mx(a,{},1000050,r,'$old');
+  await x.hub.setRoom('a',r,false);
+  x.advance(100);
+  assert.equal(await x.hub.fromWechat('bot1',x.wx(1,'closed')),false);
+  assert.deepEqual(await x.hub.fromMatrix(r,x.mx(a)),[]);
+  assert.equal((await x.hub.status('a')).room,r);
+  await x.hub.setRoom('a',r,true);
+  x.advance(100);
+  assert.equal(await x.hub.fromWechat('bot1',x.wx(1,'closed',1000100)),false);
+  assert.deepEqual(await x.hub.fromMatrix(r,older),[]);
+  assert.equal(await x.hub.fromWechat('bot1',x.wx(1,'fresh')),true);
+  await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$new'));
+  assert.equal(x.inbound.length,2);
+  assert.deepEqual(x.outbound.map(o=>o.recipient),['owner2']);
 });

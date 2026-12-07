@@ -8,7 +8,7 @@ const API = "/_pingx/wechat/v1";
 type ReceiveMode = "all" | "mentions";
 interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean }
 interface Scan { id: string; qr: string; expires: number }
-interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean }
+interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
 
 function call<T>(client: MatrixClient, method: Method, path: string, body: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<T> {
@@ -43,10 +43,6 @@ function WechatBinding({ client, roomId, inDialog = false }: {
     const [eligibility, setEligibility] = useState<Eligibility>();
     const [open, setOpen] = useState(false);
     const [eligibilityFailed, setEligibilityFailed] = useState(false);
-    const [setupConsent, setSetupConsent] = useState(false);
-    const [consent, setConsent] = useState(false);
-    const [receiveMode, setReceiveMode] = useState<ReceiveMode>('mentions');
-    const [syncOwn, setSyncOwn] = useState(false);
     const [busy, setBusy] = useState(false);
     const [scan, setScan] = useState<Scan>();
     const [verify, setVerify] = useState(false);
@@ -76,7 +72,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 const p = await call<Progress>(client, Method.Post, "/confirm", { id: scan.id, code: submittedPin }, abort.signal);
                 if (abort.signal.aborted) return;
                 if (p.status === "confirmed" && p.binding) {
-                    setEligibility({ allowed: true, binding: p.binding });
+                    setEligibility(current => current && { ...current, binding: p.binding ?? null });
                     setScan(undefined);
                     setPin("");
                     setNotice("已绑定。现在可以在微信 ClawBot 私聊和这里直接发文字。");
@@ -102,40 +98,31 @@ function WechatBinding({ client, roomId, inDialog = false }: {
 
     if (!eligibility) return inDialog ? <p role="status">{eligibilityFailed ? "无法读取房间状态，请关闭后重试。" : "正在检查房间…"}</p> : null;
 
-    if (!eligibility.allowed && eligibility.binding?.room !== roomId) {
-        if (!inDialog) return null;
-        if (!eligibility.canConfigure) return <p>此房间尚未开启微信绑定。仅房主可为邀请制、未加密且历史仅加入后可见的房间开启。</p>;
-        // 开通仅接受房间配置，不等于成员授权自己的微信。个人转发仍要单独同意。
-        const configure = async (): Promise<void> => {
-            if (!setupConsent || busy) return;
-            setBusy(true);
-            setNotice("");
-            try {
-                setEligibility(await call<Eligibility>(client, Method.Post, "/room-config", { room: roomId, consent: true }));
-                setNotice("本房间已开启微信绑定。各成员可自行决定是否扫码授权。");
-            } catch {
-                setNotice("未能开启。请确认房间仍符合条件、你仍在房内且能邀请机器人，然后重试。");
-            } finally { setBusy(false); }
-        };
-        return <>
-            <p>开启后会邀请微信桥机器人加入本房间。只有主动授权的成员才会转发新文字，不同步历史。</p>
-            <label><input type="checkbox" checked={setupConsent} disabled={busy}
-                onChange={e => setSetupConsent(e.target.checked)} /> 我同意为当前房间开启微信绑定</label>
-            <p><button type="button" disabled={!setupConsent || busy} onClick={() => void configure()}>
-                {busy ? "正在开启…" : "开启微信绑定"}
-            </button></p>
-            <p aria-live="polite">{notice}</p>
-        </>;
-    }
+    if (!inDialog && !eligibility.allowed && eligibility.binding?.room !== roomId) return null;
+
+    // 房主只操作房间开关；个人是否转发仍由本人确认扫码。
+    const configure = async (enabled: boolean): Promise<void> => {
+        if (busy) return;
+        setBusy(true);
+        setNotice("");
+        try {
+            const result = await call<Eligibility>(client, Method.Post, "/room-config", { room: roomId, enabled });
+            setScan(undefined);
+            setEligibility(result);
+            setNotice(enabled ? "已开启微信绑定。" : "已关闭微信转发，原绑定保留。");
+        } catch {
+            setNotice(enabled ? "开启失败，请稍后重试。" : "关闭失败，请稍后重试。");
+        } finally { setBusy(false); }
+    };
 
     const begin = async (): Promise<void> => {
-        if (!consent || busy) return;
+        if (busy) return;
         setBusy(true);
         setVerify(false);
         setPin("");
         setSubmittedPin(undefined);
         try {
-            const s = await call<Scan>(client, Method.Post, "/scan", { room: roomId, consent: true, receiveMode, syncOwn });
+            const s = await call<Scan>(client, Method.Post, "/scan", { room: roomId, consent: true });
             if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(s.qr)) throw new Error("unexpected_qr");
             setScan(s);
             setNotice("打开手机微信扫一扫。");
@@ -161,14 +148,13 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         setBusy(true);
         try {
             await call(client, Method.Delete, "", undefined);
-            setEligibility({ allowed: eligibility.allowed, binding: null });
-            setConsent(false);
+            setEligibility({ ...eligibility, binding: null });
             setNotice("已解除，以后的消息不会再转发。");
         } catch { setNotice("没有解除成功，请重试。"); }
         finally { setBusy(false); }
     };
     const update = async (mode: ReceiveMode, own: boolean): Promise<void> => {
-        if (!eligibility.binding) { setReceiveMode(mode); setSyncOwn(own); return; }
+        if (!eligibility.binding) return;
         setBusy(true);
         try {
             const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { receiveMode: mode, syncOwn: own });
@@ -177,8 +163,8 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         } catch { setNotice("保存失败，请重试。"); }
         finally { setBusy(false); }
     };
-    const mode = eligibility.binding?.receiveMode ?? receiveMode;
-    const own = eligibility.binding?.syncOwn ?? syncOwn;
+    const mode = eligibility.binding?.receiveMode ?? "mentions";
+    const own = eligibility.binding?.syncOwn ?? false;
     const preferences = <fieldset disabled={busy}>
         <legend>微信接收偏好</legend>
         <label>接收范围 <select value={mode} onChange={e => void update(e.target.value as ReceiveMode, own)}>
@@ -190,11 +176,21 @@ function WechatBinding({ client, roomId, inDialog = false }: {
     return <div className="mx_TavernWechatBinding">
         {!inDialog && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>绑定微信</button>}
         {(open || inDialog) && <section className={inDialog ? "mx_TavernWechatBinding_inline" : undefined} aria-label="微信转发">
+            {inDialog && eligibility.canConfigure && (!eligibility.encrypted || eligibility.enabled) && (
+                <button type="button" disabled={busy} onClick={() => void configure(!eligibility.enabled)}>
+                    {eligibility.enabled ? "关闭微信转发" : "开启微信绑定"}
+                </button>
+            )}
+            {eligibility.encrypted && <p>此房间暂无法启用加密转发。</p>}
+            {eligibility.waitingForKeys && <p>部分加密消息暂时无法转发。</p>}
+            {!eligibility.allowed && !eligibility.encrypted && (
+                <p>{eligibility.enabled ? "微信暂不可用。" : "本房间尚未开启微信绑定。"}</p>
+            )}
             {eligibility.binding?.room === roomId ? <>
-                <p>已绑定当前房间，只转发主动绑定成员的新文字。</p>
+                <p>{eligibility.allowed ? "已绑定。" : "已绑定，转发已暂停。"}</p>
                 {preferences}
                 <button type="button" disabled={busy} onClick={() => void unlink()}>解除绑定</button>
-            </> : eligibility.binding ? <p>你的微信已绑定另一个房间。请先到原房间解除绑定。</p> : scan ? <>
+            </> : !eligibility.allowed ? null : eligibility.binding ? <p>你的微信已绑定另一个房间。请先到原房间解除绑定。</p> : scan ? <>
                 <img src={scan.qr} alt="微信 ClawBot 授权二维码" width={240} height={240} />
                 {verify && <form onSubmit={event => { event.preventDefault(); setSubmittedPin(pin); }}>
                     <label>微信验证码 <input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{4,8}"
@@ -203,11 +199,8 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 </form>}
                 <button type="button" disabled={busy} onClick={() => void cancel()}>取消</button>
             </> : <>
-                <p>用自己的微信授权。只转发本房间主动绑定成员的新文字，不同步历史或其它微信聊天。</p>
-                <label><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
-                    我同意把自己的新文字转发给同房间已绑定的成员。</label>
-                {preferences}
-                <button type="button" disabled={busy || !consent} onClick={() => void begin()}>获取授权二维码</button>
+                <p>点击「确认绑定」，即同意你在本房间发的新文字消息转发到其他已绑定成员的微信。不转发历史消息。</p>
+                <button type="button" disabled={busy} onClick={() => void begin()}>确认绑定</button>
             </>}
             <p aria-live="polite">{notice}</p>
         </section>}

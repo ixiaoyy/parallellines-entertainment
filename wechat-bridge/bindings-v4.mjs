@@ -42,19 +42,27 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   function clearExpired(){
     for(const [user,s] of sessions) if(s.until<=now())sessions.delete(user);
   }
-  async function eligibility(token,room){
-    const user=await actor(token);
+  // 自助房间按最近开启时间收发；关闭或重新开启前的消息、扫码都不能继续。
+  const roomSince=room=>matrix.roomSince?matrix.roomSince(room):0;
+  async function roomView(token,room,user){
     const allowed=roomId(room)&&!!await matrix.permitted(room,user);
     return {allowed,binding:view(byUser.get(user))??null,
-      ...(matrix.canConfigure?{canConfigure:!allowed&&roomId(room)&&!!await matrix.canConfigure(token,room,user)}:{})};
+      ...(matrix.roomSettings&&roomId(room)?await matrix.roomSettings(token,room,user):{})};
   }
-  async function openRoom(token,room,consent){
+  async function eligibility(token,room){
+    return roomView(token,room,await actor(token));
+  }
+  async function setRoom(token,room,enabled){
     const user=await actor(token);
-    if(consent!==true)fail('CONSENT_REQUIRED');
-    if(!roomId(room)||!matrix.openRoom)fail('ROOM_NOT_ALLOWED');
-    const error=await matrix.openRoom(token,room,user);
+    if(!roomId(room)||!matrix.setRoom||typeof enabled!=='boolean')fail('ROOM_NOT_ALLOWED');
+    const error=await matrix.setRoom(token,room,user,enabled);
     if(error)fail(error);
-    return {allowed:true,binding:view(byUser.get(user))??null,canConfigure:false};
+    if(!enabled){
+      for(const [user,s] of sessions)if(s.room===room)sessions.delete(user);
+      for(const [user,s] of starting)if(s.room===room)starting.delete(user);
+      for(const b of byRoom.get(room)??[])b.pending.clear();
+    }
+    return roomView(token,room,user);
   }
   async function begin(token,room,consent,receiveMode='mentions',syncOwn=false){
     const user=await actor(token);
@@ -64,13 +72,14 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     if(byUser.has(user))fail('ALREADY_BOUND');
     if(starting.has(user)||sessions.has(user))fail('SCAN_IN_PROGRESS');
     if(sessions.size+starting.size+byUser.size>=max)fail('CAPACITY');
-    const reservation=Symbol(); starting.set(user,reservation);
+    const reservation={room}; starting.set(user,reservation);
     try {
       await permitted(room,user);
+      const opened=roomSince(room);
       const qr=await wechat.start();
       if(typeof qr.challenge!=='string'||!qr.challenge||typeof qr.content!=='string'||!qr.content)fail('BAD_QR');
-      const s={id:newId(),room,qr,receiveMode,syncOwn,until:now()+180000,busy:false};
-      if(starting.get(user)!==reservation)fail('SCAN_CANCELLED');
+      const s={id:newId(),room,opened,qr,receiveMode,syncOwn,until:now()+180000,busy:false};
+      if(starting.get(user)!==reservation||opened===null||opened!==roomSince(room))fail('SCAN_CANCELLED');
       sessions.set(user,s);
       return {id:s.id,expires:s.until,qrContent:qr.content};
     } finally { if(starting.get(user)===reservation)starting.delete(user); }
@@ -78,14 +87,14 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   async function confirm(token,id,code){
     const user=await actor(token);
     const s=sessions.get(user);
-    if(!s||s.id!==id||s.until<=now())fail('SCAN_EXPIRED');
+    if(!s||s.id!==id||s.until<=now()||s.opened!==roomSince(s.room))fail('SCAN_EXPIRED');
     if(code!==undefined&&(!/^\d{4,8}$/.test(code)||!s.needsCode))fail('BAD_CODE');
     if(s.busy)fail('SCAN_IN_PROGRESS');
     s.busy=true;
     try {
       await permitted(s.room,user);
       const result=await wechat.status(s.qr,code);
-      if(sessions.get(user)!==s||s.until<=now())fail('SCAN_EXPIRED');
+      if(sessions.get(user)!==s||s.until<=now()||s.opened!==roomSince(s.room))fail('SCAN_EXPIRED');
       if(result.status==='verify'){s.needsCode=true;return {status:'verify'};}
       if(['wait','scanned'].includes(result.status))return {status:result.status};
       if(result.status!=='confirmed'){sessions.delete(user);fail('SCAN_EXPIRED');}
@@ -93,7 +102,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
       if(!validCred(c))fail('BAD_AUTHORIZATION');
       const origin=tencentOrigin(c.origin);
       await permitted(s.room,user);
-      if(sessions.get(user)!==s||s.until<=now())fail('SCAN_EXPIRED');
+      if(sessions.get(user)!==s||s.until<=now()||s.opened!==roomSince(s.room))fail('SCAN_EXPIRED');
       if(byUser.has(user)||byBot.has(c.bot)||byOwner.has(c.owner)){sessions.delete(user);fail('ALREADY_BOUND');}
       const b={user,room:s.room,since:now(),receiveMode:s.receiveMode,syncOwn:s.syncOwn,wechat:{origin,token:c.token,bot:c.bot,owner:c.owner},context:null,pending:new Map(),lease:randomUUID()};
       persist(b);insert(b);sessions.delete(user);
@@ -149,12 +158,14 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   async function fromWechat(bot,message){
     const b=byBot.get(bot);
     if(!b)return false;
-    const parsed=inboundText(message,b.wechat,b.since);
+    const opened=roomSince(b.room);
+    if(opened===null)return false;
+    const parsed=inboundText(message,b.wechat,Math.max(b.since,opened));
     if(!parsed||!normal(parsed.text))return false;
     if(!await matrix.permitted(b.room,b.user)||!has(b))return false;
     if(typeof parsed.context==='string'&&parsed.context.length>0&&parsed.context.length<8192)b.context=parsed.context;
     const dispatch=await sendOnce(key(['mx',b.room,parsed.id]),async()=>{
-      if(!has(b))return false;
+      if(!has(b)||opened!==roomSince(b.room))return false;
       await matrix.send(b.room,{id:parsed.id,body:parsed.text,author:b.user});
       return true;
     });
@@ -162,8 +173,9 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     return dispatch;
   }
   async function fromMatrix(room,e,only){
-    if(!byRoom.has(room)||e?.type!=='m.room.message'||e.room_id!==undefined&&e.room_id!==room||
-      !Number.isSafeInteger(e.origin_server_ts)||e.origin_server_ts>now()+30000||
+    const opened=roomSince(room);
+    if(opened===null||!byRoom.has(room)||e?.type!=='m.room.message'||e.room_id!==undefined&&e.room_id!==room||
+      !Number.isSafeInteger(e.origin_server_ts)||e.origin_server_ts<opened||e.origin_server_ts>now()+30000||
       typeof e.event_id!=='string'||!e.event_id.startsWith('$')||e.event_id.length>255||
       e.content?.msgtype!=='m.text'||typeof e.content.body!=='string'||[...e.content.body].length>700||e.content['m.relates_to']||e.unsigned?.redacted_because)return [];
     // Never accept a user-supplied bridge marker unless Matrix identifies our actual room bot.
@@ -181,13 +193,13 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     return Promise.allSettled(targets.map(async b=>{
       const id=key(['wx',b.wechat.bot,room,b.since,e.event_id]);
       if(sent.has(id)){b.pending.delete(e.event_id);return false;}
-      if(!await matrix.permitted(room,b.user)||!has(b)||!has(author)||!eligible(b))return false;
+      if(!await matrix.permitted(room,b.user)||opened!==roomSince(room)||!has(b)||!has(author)||!eligible(b))return false;
       if(matrix.event){
         b.pending.set(e.event_id,e.origin_server_ts);
         if(b.pending.size>20)b.pending.delete(b.pending.keys().next().value);
       }
       return sendOnce(id,async()=>{
-        if(!has(b)||!has(author)||!b.context||!eligible(b))return false;
+        if(opened!==roomSince(room)||!has(b)||!has(author)||!b.context||!eligible(b))return false;
         const ok=await wxRespond(wechat.client(b.wechat),b.wechat,{id:key([b.wechat.bot,room,e.event_id]),context:b.context},
           '[平行线] '+body,'pingx-room-v4');
         if(ok)b.pending.delete(e.event_id);
@@ -195,7 +207,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
       });
     }));
   }
-  return {begin,confirm,cancel,unlink,eligibility,openRoom,preferences,fromWechat,fromMatrix,
+  return {begin,confirm,cancel,unlink,eligibility,setRoom,preferences,fromWechat,fromMatrix,
     matrixSenders:room=>[...byRoom.get(room)??[]].map(b=>b.user),
     leases:()=>[...byUser.values()].map(b=>({lease:b.lease,credentials:{...b.wechat}})),
     hasLease:lease=>[...byUser.values()].some(b=>b.lease===lease),

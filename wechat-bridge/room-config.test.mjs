@@ -4,12 +4,12 @@ import { makeMatrixV4 } from './adapters-v4.mjs';
 import { makeBindings } from './bindings-v4.mjs';
 import { createBindingApi } from './api-v4.mjs';
 
-test('room owner opens an eligible room via HTTP; members then start independent scans',async t=>{
+test('room owner toggles a room via HTTP without changing access or history settings',async t=>{
   const domain=':matrix.pingxingxian.space';
   const owner='@owner'+domain, member='@member'+domain, bot='@wechat-bridge-1234abcd'+domain;
   const room='!private', other='!other';
   const members=new Map([[owner,'join'],[member,'join']]);
-  let joinRule='invite', history='joined', encrypted=false, inviteCount=0, joinCount=0, qrCount=0;
+  let encrypted=false, inviteCount=0, joinCount=0, qrCount=0;
   const rooms=new Map(), saved=[];
   const reply=(value,status=200)=>new Response(JSON.stringify(value),{status});
   const http=async (url,opts)=>{
@@ -21,8 +21,6 @@ test('room owner opens an eligible room via HTTP; members then start independent
       assert.equal(u.searchParams.get('format'),'event');
       return reply({sender:owner,content:{room_version:'12'}});
     }
-    if(path.endsWith('/state/m.room.join_rules/'))return reply({join_rule:joinRule});
-    if(path.endsWith('/state/m.room.history_visibility/'))return reply({history_visibility:history});
     if(path.endsWith('/state/m.room.encryption/'))return encrypted?reply({algorithm:'test'}):reply({},404);
     if(path.includes('/state/m.room.member/')){
       const value=members.get(path.split('/').at(-1));
@@ -50,32 +48,37 @@ test('room owner opens an eligible room via HTTP; members then start independent
       method:'POST',headers:{authorization:'Bearer '+actor,'content-type':'application/json'},body:JSON.stringify(body)});
     return [response.status,await response.json()];
   };
-  assert.deepEqual(await post('eligibility',{room}),[200,{allowed:false,binding:null,canConfigure:true}]);
-  assert.deepEqual(await post('eligibility',{room},'member'),[200,{allowed:false,binding:null,canConfigure:false}]);
-  assert.equal((await post('room-config',{room,consent:true},'member'))[0],403);
+  assert.deepEqual(await post('eligibility',{room}),[200,{allowed:false,binding:null,enabled:false,canConfigure:true,encrypted:false}]);
+  assert.deepEqual(await post('eligibility',{room},'member'),[200,{allowed:false,binding:null,enabled:false,canConfigure:false,encrypted:false}]);
+  assert.equal((await post('room-config',{room,enabled:true},'member'))[0],403);
+  assert.equal((await post('room-config',{room,enabled:'true'}))[0],400);
   assert.equal((await post('room-config',{room,consent:false}))[0],400);
   assert.equal((await post('scan',{room,consent:true}))[0],403);
   encrypted=true;
-  assert.equal((await post('room-config',{room,consent:true}))[0],403);
-  encrypted=false; joinRule='public';
-  assert.equal((await post('room-config',{room,consent:true}))[0],403);
-  joinRule='invite'; history='shared';
-  assert.equal((await post('room-config',{room,consent:true}))[0],403);
-  history='joined'; members.set(owner,'leave');
-  assert.equal((await post('room-config',{room,consent:true}))[0],403);
+  assert.deepEqual(await post('room-config',{room,enabled:true}),[409,{code:'ROOM_ENCRYPTED'}]);
+  encrypted=false; members.set(owner,'leave');
+  assert.equal((await post('room-config',{room,enabled:true}))[0],403);
   members.set(owner,'join');
   assert.equal(inviteCount,0);
   assert.equal(qrCount,0);
-  assert.deepEqual(await post('room-config',{room,consent:true}),[200,{allowed:true,binding:null,canConfigure:false}]);
+  assert.deepEqual(await post('room-config',{room,enabled:true}),[200,{allowed:true,binding:null,enabled:true,canConfigure:true,encrypted:false}]);
   assert.equal((await post('room-config',{room,consent:true}))[0],200);
-  assert.deepEqual(saved,[[room]]);
+  assert.deepEqual(saved,[[{room,enabled:true,since:matrix.roomSince(room)}]]);
   assert.equal(inviteCount,1);
   assert.equal(joinCount,1);
-  assert.deepEqual(await post('eligibility',{room},'member'),[200,{allowed:true,binding:null,canConfigure:false}]);
   assert.equal((await post('scan',{room:other,consent:true},'member'))[0],403);
   assert.equal((await post('scan',{room,consent:true},'owner'))[0],201);
+  const [scanStatus,scan]=await post('scan',{room,consent:true},'member');
+  assert.equal(scanStatus,201);
+  assert.equal((await post('room-config',{room,enabled:false},'member'))[0],403);
+  assert.deepEqual(await post('room-config',{room,enabled:false}),[200,{allowed:false,binding:null,enabled:false,canConfigure:true,encrypted:false}]);
+  assert.equal(matrix.roomSince(room),null);
+  assert.deepEqual(saved.at(-1),[]);
+  assert.equal((await post('confirm',{id:scan.id},'member'))[0],410);
+  assert.equal((await post('room-config',{room,enabled:true}))[0],200);
+  assert.equal(inviteCount,1);
+  assert.equal(joinCount,1);
   assert.equal((await post('scan',{room,consent:true},'member'))[0],201);
-  assert.deepEqual(await post('eligibility',{room:other},'member'),[200,{allowed:false,binding:null,canConfigure:false}]);
   members.set(member,'leave');
   assert.equal(await matrix.permitted(room,member),false);
   members.set(bot,'leave');

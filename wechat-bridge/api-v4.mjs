@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { BindingError } from './bindings-v4.mjs';
 
 const labels={SIGN_IN:401,ROOM_NOT_ALLOWED:403,ALREADY_BOUND:409,SCAN_IN_PROGRESS:409,SCAN_EXPIRED:410,CAPACITY:429,
-  ROOM_SETUP_BUSY:409,ROOM_SETUP_FAILED:409,CONSENT_REQUIRED:400,BAD_CODE:400,SCAN_CANCELLED:409,BAD_AUTHORIZATION:502,BAD_QR:502,NOT_BOUND:404,BAD_PREFERENCE:400};
+  ROOM_ENCRYPTED:409,ROOM_SETUP_BUSY:409,ROOM_SETUP_FAILED:409,CONSENT_REQUIRED:400,BAD_CODE:400,SCAN_CANCELLED:409,BAD_AUTHORIZATION:502,BAD_QR:502,NOT_BOUND:404,BAD_PREFERENCE:400};
 async function body(request) {
   if(request.headers['content-type']?.split(';')[0]!=='application/json')throw new BindingError('BAD_BODY');
   const chunks=[];let bytes=0;
@@ -45,8 +45,12 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
         if(path===prefix+'/cancel'){await hub.cancel(token,data.id);return send(200,{status:'cancelled'});}
         if(path===prefix+'/eligibility')return send(200,await hub.eligibility(token,data.room));
         if(path===prefix+'/room-config'){
-          if(Object.keys(data).length!==2||!Object.hasOwn(data,'room')||!Object.hasOwn(data,'consent'))throw new BindingError('BAD_BODY');
-          return send(200,await hub.openRoom(token,data.room,data.consent));
+          // 旧前端的 consent:true 仍可开启；新版使用显式布尔开关。
+          if(Object.keys(data).length!==2||!Object.hasOwn(data,'room'))throw new BindingError('BAD_BODY');
+          if(Object.hasOwn(data,'consent')&&data.consent!==true)throw new BindingError('CONSENT_REQUIRED');
+          const enabled=Object.hasOwn(data,'consent')?true:data.enabled;
+          if(typeof enabled!=='boolean')throw new BindingError('BAD_BODY');
+          return send(200,await hub.setRoom(token,data.room,enabled));
         }
         if(path===prefix+'/scan'){
           const {qrContent,...session}=await hub.begin(token,data.room,data.consent,data.receiveMode,data.syncOwn);
