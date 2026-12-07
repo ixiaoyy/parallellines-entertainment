@@ -1,0 +1,7 @@
+{
+  "source_revision": "174012c9d40c6bce2d5a81146df5b10ecf803d30",
+  "target": "synapse-modules/tavern_flux.py",
+  "before_sha256": "bfd2a4fccc67e629f87a76f67c0dd78c36cd1baa4229e735f571895397db8670",
+  "after_sha256": "e838fd2e177286faf65dced3d225d7f1fc91e1f9430666c8688fbade0b710187",
+  "patch": "deploy/tavern-output-limits-live-synapse.patch"
+}

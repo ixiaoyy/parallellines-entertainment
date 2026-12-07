@@ -2,9 +2,8 @@ import React, { type JSX } from "react";
 import classNames from "classnames";
 import { type MatrixClient } from "matrix-js-sdk/src/matrix";
 import { HomeSolidIcon } from "@vector-im/compound-design-tokens/assets/web/icons";
-import { IconButton, Text, Tooltip } from "@vector-im/compound-web";
+import { Text } from "@vector-im/compound-web";
 
-import ContextMenu, { alwaysAboveRightOf, ChevronFace, useContextMenu } from "../../components/structures/ContextMenu";
 import { SpaceButton } from "../../components/views/spaces/SpaceTreeLevel";
 import { getCurrentLanguage } from "../../languageHandler";
 import { isTavernClient } from "./RoomInvites";
@@ -16,6 +15,14 @@ export const TAVERN_SITE_LINKS = [
     { id: "chat", href: "https://chat.pingxingxian.space/", zh: "AI 聊天", en: "AI Chat" },
     { id: "wallet", href: "https://api.pingxingxian.space/", zh: "额度钱包", en: "API Wallet" },
 ] as const;
+
+const iconPaths = {
+    tools: "M9 7V5h6v2 M3 8h18v12H3z M3 12q9 4 18 0 M12 12v3",
+    games: "M8 7h8q3 0 4 4l1 6q0 4-3 2l-4-3h-4l-4 3q-3 2-3-2l1-6q1-4 4-4z M8 10v4m-2-2h4 M15 12h.1m2-2h.1",
+    forum: "M15 13H9l-4 3v-3H3V4h13v9z M9 16v2h6l4 3v-3h2V9h-2",
+    chat: "M20 11v5H9l-5 4V6h8 M17 2l1.4 3.6L22 7l-3.6 1.4L17 12l-1.4-3.6L12 7l3.6-1.4z",
+    wallet: "M20 8H4V6l13-3v5 M4 8v12h16V8z M20 12h-5v4h5 M17 14h.1",
+} as const;
 
 function translated(zh: string, en: string): string {
     return /^zh(?:[-_]|$)/i.test(getCurrentLanguage()) ? zh : en;
@@ -47,7 +54,7 @@ export function TavernWishTree({ client, isPanelCollapsed }: { client: MatrixCli
     );
 }
 
-/** 仅在本站登录视图的左侧栏底部增加轻量跨站导航，保留 Element 原生布局，不传递凭据。 */
+/** 本站侧栏保留主站入口并直接展示友链；折叠时仅隐藏文字，不改变链接行为。 */
 export function TavernSiteLinks({
     isPanelCollapsed = false,
     client,
@@ -55,95 +62,33 @@ export function TavernSiteLinks({
     isPanelCollapsed: boolean;
     client: MatrixClient;
 }): JSX.Element | null {
-    const [menuDisplayed, handle, openMenu, closeMenu] = useContextMenu<HTMLButtonElement>();
-
     if (!isTavernClient(client)) return null;
 
     const homeLabel = translated("返回主站", "Back to main site");
-    const title = translated("项目友链", "Project links");
-    const menuLabel = title;
-
-    let contextMenu: JSX.Element | undefined;
-    if (menuDisplayed && handle.current) {
-        contextMenu = (
-            <ContextMenu
-                {...alwaysAboveRightOf(handle.current.getBoundingClientRect(), ChevronFace.None, 16)}
-                wrapperClassName="mx_QuickSettingsButton_ContextMenuWrapper"
-                data-testid="tavern-site-links-menu"
-                onFinished={closeMenu}
-                managed={false}
-                focusLock={true}
-                role="region"
-                aria-label={menuLabel}
-            >
-                <h2>{title}</h2>
-                {TAVERN_SITE_LINKS.map((item) => (
-                    <a
-                        key={item.id}
-                        href={item.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={`tavern-site-link-${item.id}`}
-                        className="mx_AccessibleButton mx_AccessibleButton_hasKind mx_AccessibleButton_kind_primary_outline"
-                        style={{ textAlign: "center", textDecoration: "none" }}
-                        onClick={closeMenu}
-                    >
-                        {translated(item.zh, item.en)}
-                    </a>
-                ))}
-            </ContextMenu>
-        );
-    }
-
-    let button: JSX.Element = (
-        <IconButton
-            aria-label={menuLabel}
-            className={classNames("mx_QuickSettingsButton", { expanded: !isPanelCollapsed })}
-            onClick={openMenu}
-            ref={handle}
-            aria-expanded={menuDisplayed}
-            data-testid="tavern-site-links-button"
-        >
-            <>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                    <path strokeLinecap="round" d="M10 13a4 4 0 0 0 5.66 0l3-3A4 4 0 0 0 13 4.34l-1.7 1.7m2.7 4.96a4 4 0 0 0-5.66 0l-3 3A4 4 0 1 0 11 19.66l1.7-1.7" />
-                </svg>
-                {!isPanelCollapsed && (
-                    <Text className="mx_QuickSettingsButton_label" as="span" size="md" title={title}>
-                        {title}
-                    </Text>
-                )}
-            </>
-        </IconButton>
-    );
-
-    if (isPanelCollapsed) {
-        button = (
-            <Tooltip label={title} placement="right">
-                {button}
-            </Tooltip>
-        );
-    }
+    const linkClass = classNames("mx_QuickSettingsButton", { expanded: !isPanelCollapsed });
+    const linkStyle = { color: "inherit", textDecoration: "none" };
 
     return (
         <>
-            <a
-                href="https://pingxingxian.space/"
-                className={classNames("mx_QuickSettingsButton", { expanded: !isPanelCollapsed })}
-                aria-label={homeLabel}
-                title={homeLabel}
-                data-testid="tavern-site-link-main"
-                style={{ color: "inherit", textDecoration: "none" }}
-            >
+            <a href="https://pingxingxian.space/" className={linkClass} style={linkStyle}
+                aria-label={homeLabel} title={homeLabel} data-testid="tavern-site-link-main">
                 <HomeSolidIcon aria-hidden="true" />
-                {!isPanelCollapsed && (
-                    <Text className="mx_QuickSettingsButton_label" as="span" size="md">
-                        {homeLabel}
-                    </Text>
-                )}
+                {!isPanelCollapsed && <Text className="mx_QuickSettingsButton_label" as="span" size="md">{homeLabel}</Text>}
             </a>
-            {button}
-            {contextMenu}
+            {TAVERN_SITE_LINKS.map((item) => {
+                const label = translated(item.zh, item.en);
+                return (
+                    <a key={item.id} href={item.href} target="_blank" rel="noopener noreferrer"
+                        className={linkClass} style={linkStyle} aria-label={label} title={label}
+                        data-testid={`tavern-site-link-${item.id}`}>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d={iconPaths[item.id]} />
+                        </svg>
+                        {!isPanelCollapsed && <Text className="mx_QuickSettingsButton_label" as="span" size="md">{label}</Text>}
+                    </a>
+                );
+            })}
         </>
     );
 }
