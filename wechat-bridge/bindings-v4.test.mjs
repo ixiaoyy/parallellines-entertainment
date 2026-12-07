@@ -13,7 +13,7 @@ function setup(){
     status:async qr=>({status:'confirmed',credentials:{owner:'owner'+qr.challenge,bot:'bot'+qr.challenge,token:'secret'+qr.challenge}}),
     client:creds=>async (op,{msg})=>outbound.push({account:creds.owner,recipient:msg.to_user_id,context:msg.context_token,body:msg.item_list[0].text_item.text})};
   const hub=makeBindings({matrix,wechat,now:()=>now,newId:()=>String(id)});
-  async function enroll(token,room){const scan=await hub.begin(token,room,true,'all');return hub.confirm(token,scan.id);}
+  async function enroll(token,room){const scan=await hub.begin(token,room,true,'all',false,true);return hub.confirm(token,scan.id);}
   function wx(n,text,ts=now){return {from_user_id:'owner'+n,to_user_id:'bot'+n,message_type:1,message_id:n,
     context_token:'ctx'+n,create_time_ms:ts,item_list:[{type:1,text_item:{text}}]};}
   function mx(sender,extra={},time=now,room=r,id='$1'){return {type:'m.room.message',sender,room_id:room,origin_server_ts:time,
@@ -188,6 +188,7 @@ test('两个房间独立扫码、设置及解绑；微信返回旧机器人或�
   x.allowed.add(s+a);
   await x.enroll('a',r);
   assert.deepEqual(await x.hub.eligibility('a',s),{allowed:true,binding:null,hasOtherBinding:true});
+  await assert.rejects(x.hub.begin('a',s,true),{code:'ROOM_REQUIRED'});
   x.wechat.status=async()=>({status:'already_bound'});
   await assert.rejects(x.enroll('a',s),{code:'WECHAT_BOT_REUSED'});
   x.wechat.status=async()=>({status:'confirmed',credentials:{owner:'owner1',bot:'bot1',token:'separate'}});

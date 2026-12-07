@@ -57,7 +57,7 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
           return send(200,await hub.setRoom(token,data.room,enabled));
         }
         if(path===prefix+'/scan'){
-          const {qrContent,...session}=await hub.begin(token,data.room,data.consent,data.receiveMode,data.syncOwn);
+          const {qrContent,...session}=await hub.begin(token,data.room,data.consent,data.receiveMode,data.syncOwn,data.independent);
           if(!renderQR)throw Error('QR_UNAVAILABLE');
           return send(201,{...session,qr:await renderQR(qrContent)});
         }

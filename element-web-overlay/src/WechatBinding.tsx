@@ -175,7 +175,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         setPin("");
         setSubmittedPin(undefined);
         try {
-            const s = await call<Scan>(client, Method.Post, "/scan", { room: roomId, consent: true });
+            const s = await call<Scan>(client, Method.Post, "/scan", { room: roomId, consent: true, independent: true });
             if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(s.qr)) throw new Error("unexpected_qr");
             setScan(s);
             setNotice("打开手机微信扫一扫。");

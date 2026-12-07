@@ -92,12 +92,14 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     }
     return roomView(token,room,user);
   }
-  async function begin(token,room,consent,receiveMode='mentions',syncOwn=false){
+  async function begin(token,room,consent,receiveMode='mentions',syncOwn=false,independent=false){
     const user=await actor(token);
     if(consent!==true)fail('CONSENT_REQUIRED');
     if(!validMode(receiveMode)||receiveMode==='selected'||typeof syncOwn!=='boolean')fail('BAD_PREFERENCE');
     clearExpired();
     if(binding(user,room))fail('ALREADY_BOUND');
+    // 老页面没有逐房提示，刷新前不允许它发起第二间房的微信授权。
+    if(byUser.has(user)&&independent!==true)fail('ROOM_REQUIRED');
     if(starting.has(user)||sessions.has(user))fail('SCAN_IN_PROGRESS');
     if(sessions.size+starting.size+byBot.size>=max)fail('CAPACITY');
     const reservation={room}; starting.set(user,reservation);
