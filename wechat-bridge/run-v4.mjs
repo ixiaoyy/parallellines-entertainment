@@ -61,6 +61,13 @@ try{
   const address=process.env.PINGX_WECHAT_CONTAINER_NETWORK==='1'?'0.0.0.0':'127.0.0.1';
   srv.listen(port,address,()=>console.log('WECHAT_BINDING_READY'));
   const stop=startWorkers(hub,matrix,wechat,rooms,{logger:marker=>console.warn(marker)});
-  const shutdown=()=>{stop();srv.close();};
+  let stopping=false;
+  const shutdown=()=>{
+    if(stopping)return;
+    stopping=true;
+    stop();
+    srv.close();
+    void crypto.close().catch(()=>{console.error('WECHAT_CRYPTO_CLOSE_FAILED');process.exitCode=1;});
+  };
   process.once('SIGINT',shutdown);process.once('SIGTERM',shutdown);
 }catch{console.error('WECHAT_BINDING_START_FAILED');process.exitCode=1;}
