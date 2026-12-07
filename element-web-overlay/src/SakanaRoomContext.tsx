@@ -62,9 +62,15 @@ export function SakanaRoomContextControls({ client, room }: { client: MatrixClie
         return settings.enabled ? <span>{copy("Sakana 上下文已开启", "Sakana context is on")}</span> : null;
     }
     return (
-        <AccessibleButton kind="secondary" element="button" type="button" onClick={() => {
-            Modal.createDialog(SakanaContextDialog, { client, room });
-        }}>
+        <AccessibleButton
+            kind="secondary"
+            element="button"
+            type="button"
+            data-context-enabled={settings.enabled}
+            onClick={() => {
+                Modal.createDialog(SakanaContextDialog, { client, room });
+            }}
+        >
             {settings.enabled ? copy("Sakana 上下文 · 已开", "Sakana context · On") : copy("Sakana 上下文", "Sakana context")}
         </AccessibleButton>
     );

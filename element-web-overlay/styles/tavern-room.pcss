@@ -1,4 +1,130 @@
-/* 酒馆仅调整主聊天栏；不接管侧栏、搜索、通话、设置或身份与加密界面。 */
+/* 仅在普通明暗主题里加色；高对比主题和系统强制颜色沿用 Element 原样。 */
+@media (forced-colors: none) {
+    .cpd-theme-light .mx_MatrixChat {
+        --tavern-ui-rail: #f5f4f1;
+        --tavern-ui-sidebar: #faf8f4;
+        --tavern-ui-composer: #f5f7fc;
+        --tavern-ui-icon: #344663;
+        --tavern-ui-accent: #2c55cb;
+        --tavern-ui-soft: #edf2fc;
+        --tavern-ui-selected: #dbe6fc;
+    }
+
+    .cpd-theme-dark .mx_MatrixChat {
+        --tavern-ui-rail: #1b202b;
+        --tavern-ui-sidebar: #212633;
+        --tavern-ui-composer: #232b3a;
+        --tavern-ui-icon: #b5c5e2;
+        --tavern-ui-accent: #91b3ff;
+        --tavern-ui-soft: #2a374e;
+        --tavern-ui-selected: #334568;
+    }
+
+    :is(.cpd-theme-light, .cpd-theme-dark) .mx_MatrixChat {
+        /* 只给导航表面加底色，保留用户的头像背景及侧栏的折叠、展开行为。 */
+        &:not(.mx_MatrixChat--with-avatar) .mx_LeftPanel {
+            background-color: var(--tavern-ui-sidebar);
+        }
+
+        .mx_SpacePanel {
+            --activeBackground-color: var(--tavern-ui-selected);
+            --activeBorder-color: var(--tavern-ui-accent);
+
+            background-color: var(--tavern-ui-rail);
+
+            .mx_SpaceButton_icon svg:not(.tavern-wish-tree) {
+                color: var(--tavern-ui-icon);
+            }
+
+            .mx_ThreadsActivityCentreButton_Icon {
+                fill: var(--tavern-ui-icon);
+            }
+
+            .mx_SpaceButton_active .mx_SpaceButton_icon {
+                background-color: var(--tavern-ui-selected);
+            }
+
+            .mx_QuickSettingsButton svg {
+                color: var(--tavern-ui-icon);
+                fill: currentColor;
+            }
+
+            /* 站点链接的线框图标不能沿用原生实心快捷按钮的填色。 */
+            a.mx_QuickSettingsButton > svg[fill="none"] {
+                fill: none;
+            }
+        }
+
+        :is([data-testid="room-list-search"], [data-testid="room-list-header"]) {
+            --cpd-color-icon-secondary: var(--tavern-ui-icon);
+        }
+
+        /* 复用列表的原生选中态；背景和边标不占用未读角标的颜色。 */
+        .mx_RoomListItemView_selected > :first-child {
+            --cpd-color-bg-action-tertiary-selected: var(--tavern-ui-selected);
+
+            &::before {
+                background-color: var(--tavern-ui-accent);
+            }
+
+            [data-testid="room-name"] {
+                font-weight: var(--cpd-font-weight-semibold);
+            }
+        }
+
+        /* 普通房间的操作图标加深，通话中、禁用按钮和安全标识保留原生状态色。 */
+        .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline {
+            .mx_RoomHeader > button[data-kind]:not(:disabled, [aria-disabled="true"]) {
+                --cpd-color-icon-secondary: var(--tavern-ui-icon);
+            }
+
+            .mx_RoomHeader .mx_FacePile:not(.mx_FacePile_toggled, :hover, :active) {
+                color: var(--tavern-ui-icon);
+            }
+
+            .mx_MessageComposer_wrapper {
+                background-color: var(--tavern-ui-composer);
+
+                &:focus-within {
+                    border-color: var(--tavern-ui-accent);
+                }
+
+                .mx_MessageComposer_actions .mx_MessageComposer_button:not(
+                    :disabled, [aria-disabled="true"], .mx_AccessibleButton_disabled, .mx_MessageComposer_closeButtonMenu
+                ) > svg {
+                    color: var(--tavern-ui-icon);
+                }
+            }
+        }
+
+        /* 角色资料里的原有入口可换行；只用已保存的上下文状态强调按钮。 */
+        .mx_TavernRoleProfileControls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--cpd-space-1-5x);
+
+            > .mx_AccessibleButton_kind_secondary {
+                padding: var(--cpd-space-1x) var(--cpd-space-2x);
+                border-radius: var(--cpd-space-2x);
+                background-color: var(--tavern-ui-soft);
+                text-decoration: none;
+                font: var(--cpd-font-body-sm-semibold);
+
+                &[data-context-enabled="true"],
+                &:hover {
+                    background-color: var(--tavern-ui-selected);
+                }
+
+                &:focus-visible {
+                    outline: 2px solid var(--tavern-ui-accent);
+                    outline-offset: 2px;
+                }
+            }
+        }
+    }
+}
+
+/* 聊天栏原有布局继续独立于配色；侧栏和角色资料不复用其尺寸变量。 */
 .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline {
     --tavern-room-measure: 54rem;
     --tavern-room-edge: clamp(8px, 2.5cqi, 24px);
