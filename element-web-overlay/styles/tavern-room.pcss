@@ -212,3 +212,14 @@
 .mx_TavernWechatBinding { position: relative; flex-shrink: 0; }
 .mx_TavernWechatBinding > section { position: absolute; inset-block-start: calc(100% + 8px); inset-inline-end: 0; z-index: 10; width: min(300px, 80vw); max-height: 72vh; overflow-y: auto; padding: 16px; border-radius: 12px; background: var(--cpd-color-bg-canvas-default); color: var(--cpd-color-text-primary); box-shadow: 0 8px 24px #0003; white-space: normal; }
 .mx_TavernWechatBinding img { display: block; max-width: 100%; height: auto; }
+
+/* 只有彩灯缓慢明灭，系统减少动态效果时保持常亮。 */
+@media (prefers-reduced-motion: no-preference) {
+    .tavern-wish-tree circle { animation: tavern-wish-glow 2.8s ease-in-out infinite alternate; }
+    .tavern-wish-tree circle:nth-of-type(2) { animation-delay: -1.8s; }
+    .tavern-wish-tree circle:nth-of-type(3) { animation-delay: -.9s; }
+}
+@keyframes tavern-wish-glow {
+    from { opacity: .35; }
+    to { opacity: 1; }
+}

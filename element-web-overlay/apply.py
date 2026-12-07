@@ -473,14 +473,14 @@ def role_profile_header(source):
 
 
 def space_panel(source):
-    """在左侧 SpacePanel 底部挂载轻量跨站导航入口，保留 Element 原生布局与快捷键。"""
+    """在主页后挂载许愿树，底部保留跨站导航，两者均不改变原有空间选择。"""
     relative = WEB + "components/views/spaces/SpacePanel.tsx"
     data = source_file(source, relative)
     data = replace_once(
         data,
         'import QuickSettingsButton from "./QuickSettingsButton";',
         'import QuickSettingsButton from "./QuickSettingsButton";\n'
-        'import { TavernSiteLinks } from "../../../utils/tavern-invite/SiteLinks";',
+        'import { TavernSiteLinks, TavernWishTree } from "../../../utils/tavern-invite/SiteLinks";',
         relative,
     )
     data = replace_once(
@@ -488,6 +488,16 @@ def space_panel(source):
         '                        <QuickSettingsButton isPanelCollapsed={isPanelCollapsed} />',
         '                        <TavernSiteLinks isPanelCollapsed={isPanelCollapsed} client={client} />\n'
         '                        <QuickSettingsButton isPanelCollapsed={isPanelCollapsed} />',
+        relative,
+    )
+    # 只跟随主页项，不挤进可排序空间，也不依赖创建空间权限。
+    data = replace_once(
+        data,
+        '                return <Component key={key} selected={activeSpace === key} isPanelCollapsed={isPanelCollapsed} />;',
+        '                return <React.Fragment key={key}>\n'
+        '                    <Component selected={activeSpace === key} isPanelCollapsed={isPanelCollapsed} />\n'
+        '                    {key === MetaSpace.Home && <TavernWishTree client={sdkContext.client!} isPanelCollapsed={isPanelCollapsed} />}\n'
+        '                </React.Fragment>;',
         relative,
     )
     return relative, data

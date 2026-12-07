@@ -5,6 +5,7 @@ import { HomeSolidIcon } from "@vector-im/compound-design-tokens/assets/web/icon
 import { IconButton, Text, Tooltip } from "@vector-im/compound-web";
 
 import ContextMenu, { alwaysAboveRightOf, ChevronFace, useContextMenu } from "../../components/structures/ContextMenu";
+import { SpaceButton } from "../../components/views/spaces/SpaceTreeLevel";
 import { getCurrentLanguage } from "../../languageHandler";
 import { isTavernClient } from "./RoomInvites";
 
@@ -18,6 +19,32 @@ export const TAVERN_SITE_LINKS = [
 
 function translated(zh: string, en: string): string {
     return /^zh(?:[-_]|$)/i.test(getCurrentLanguage()) ? zh : en;
+}
+
+/** 本站登录后显示；复用空间按钮的键盘导航和折叠提示，新标签页不打断当前房间。 */
+export function TavernWishTree({ client, isPanelCollapsed }: { client: MatrixClient; isPanelCollapsed: boolean }): JSX.Element | null {
+    if (!isTavernClient(client)) return null;
+    return (
+        <li className={classNames("mx_SpaceItem", { collapsed: isPanelCollapsed })} role="treeitem" aria-selected={false}>
+            <SpaceButton
+                data-testid="tavern-wish-tree"
+                isNarrow={isPanelCollapsed}
+                size="32px"
+                label={translated("圣诞许愿树", "Christmas wish tree")}
+                onClick={() => window.open("https://pingxingxian.space/christmas-tree/index.html", "_blank", "noopener,noreferrer")}
+                icon={
+                    <svg className="tavern-wish-tree" viewBox="0 0 32 32" aria-hidden="true">
+                        <path fill="#935d3a" d="M14 23h4v7h-4z" />
+                        <path fill="#286c52" d="m16 5 7 9h-3l6 7h-4l6 5c-7 2-17 2-24 0l6-5H6l6-7H9z" />
+                        <path fill="#ffcf62" d="m16 1 1.3 2.5 2.8.4-2 2 .5 2.8L16 7.4l-2.6 1.3.5-2.8-2-2 2.8-.4z" />
+                        <circle cx="15" cy="13" r="1.6" fill="#ffe18a" />
+                        <circle cx="20" cy="19" r="1.7" fill="#ff9d8e" />
+                        <circle cx="11" cy="23" r="1.7" fill="#b9edff" />
+                    </svg>
+                }
+            />
+        </li>
+    );
 }
 
 /** 仅在本站登录视图的左侧栏底部增加轻量跨站导航，保留 Element 原生布局，不传递凭据。 */
