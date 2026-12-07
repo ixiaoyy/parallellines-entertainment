@@ -10,7 +10,7 @@ export function bindingVault(file,key,scope='pingx-wechat-binding-v4') {
       try{value=readFileSync(file,'utf8');}
       catch(e){if(e.code==='ENOENT')return [];throw e;}
       const packet=JSON.parse(value);
-      if(packet.v!==1&&!(bindings&&packet.v===2))throw Error('Unsupported binding vault');
+      if(packet.v!==1&&!(bindings&&[2,3].includes(packet.v)))throw Error('Unsupported binding vault');
       const d=createDecipheriv('aes-256-gcm',key,Buffer.from(packet.iv,'base64'));
       d.setAAD(aad); d.setAuthTag(Buffer.from(packet.tag,'base64'));
       const raw=Buffer.concat([d.update(Buffer.from(packet.data,'base64')),d.final()]);
@@ -25,7 +25,9 @@ export function bindingVault(file,key,scope='pingx-wechat-binding-v4') {
       c.setAAD(aad);
       const data=Buffer.concat([c.update(JSON.stringify(rows)),c.final()]);
       // 旧版不认识筛选偏好；让它拒绝启动，不把「选中发送者」降级成「全部」。
-      const v=bindings&&rows.some(row=>row.filters!==undefined)?2:1;
+      // 同一账号的多房绑定需要逐房读取；旧进程不得把新数据当成单房处理。
+      const multi=bindings&&new Set(rows.map(row=>row.user)).size!==rows.length;
+      const v=multi?3:bindings&&rows.some(row=>row.filters!==undefined)?2:1;
       const packet={v,iv:iv.toString('base64'),tag:c.getAuthTag().toString('base64'),data:data.toString('base64')};
       const tmp=file+'.'+randomUUID();
       writeFileSync(tmp,JSON.stringify(packet),{mode:0o600,flag:'wx',flush:true});

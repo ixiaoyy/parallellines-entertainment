@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { BindingError } from './bindings-v4.mjs';
 
-const labels={SIGN_IN:401,ROOM_NOT_ALLOWED:403,ALREADY_BOUND:409,SCAN_IN_PROGRESS:409,SCAN_EXPIRED:410,CAPACITY:429,
+const labels={SIGN_IN:401,ROOM_NOT_ALLOWED:403,ALREADY_BOUND:409,WECHAT_BOT_REUSED:409,ROOM_REQUIRED:400,SCAN_IN_PROGRESS:409,SCAN_EXPIRED:410,CAPACITY:429,
   ROOM_ENCRYPTED:409,ROOM_SETUP_BUSY:409,ROOM_SETUP_FAILED:409,CONSENT_REQUIRED:400,BAD_CODE:400,SCAN_CANCELLED:409,BAD_AUTHORIZATION:502,BAD_QR:502,NOT_BOUND:404,BAD_PREFERENCE:400};
 async function body(request) {
   if(request.headers['content-type']?.split(';')[0]!=='application/json')throw new BindingError('BAD_BODY');
@@ -21,7 +21,7 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
       res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
       res.end(JSON.stringify(data));
     };
-    const path=req.url?.split('?')[0];
+    const [path,rawQuery]=req.url?.split('?',2)??[];
     if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences'&&path!==prefix+'/room-config'&&path!==prefix+'/sender-options')return send(404,{code:'NOT_FOUND'});
     if(req.headers.origin&&req.headers.origin!==allowedOrigin)return send(403,{code:'BAD_ORIGIN'});
     if(req.headers.origin===allowedOrigin&&allowedOrigin){
@@ -37,12 +37,15 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
     const token=/^Bearer ([A-Za-z0-9._~-]{1,4096})$/.exec(req.headers.authorization??'')?.[1];
     if(!token)return send(401,{code:'SIGN_IN'});
     try {
-      if(path===prefix+'/sender-options'&&req.method==='GET')return send(200,{senders:await hub.senderOptions(token)});
-      if(path===prefix && req.method==='GET')return send(200,{binding:await hub.status(token)});
-      if(path===prefix && req.method==='DELETE'){await hub.unlink(token);return send(200,{binding:null});}
+      const query=new URLSearchParams(rawQuery);
+      if(query.getAll('room').length>1)throw new BindingError('ROOM_REQUIRED');
+      const room=query.get('room')??undefined;
+      if(path===prefix+'/sender-options'&&req.method==='GET')return send(200,{senders:await hub.senderOptions(token,room)});
+      if(path===prefix && req.method==='GET')return send(200,{binding:await hub.status(token,room)});
+      if(path===prefix && req.method==='DELETE'){await hub.unlink(token,room);return send(200,{binding:null});}
       if(req.method==='POST' && path!==prefix){
         const data=await body(req);
-        if(path===prefix+'/preferences')return send(200,await hub.preferences(token,data.receiveMode,data.syncOwn,data.filters));
+        if(path===prefix+'/preferences')return send(200,await hub.preferences(token,data.receiveMode,data.syncOwn,data.filters,data.room));
         if(path===prefix+'/cancel'){await hub.cancel(token,data.id);return send(200,{status:'cancelled'});}
         if(path===prefix+'/eligibility')return send(200,await hub.eligibility(token,data.room));
         if(path===prefix+'/room-config'){

@@ -20,6 +20,7 @@ export function makeWechatV4(http=fetch) {
         return {status:'scanned'};
       }
       if(r.status==='scaned')return {status:'scanned'};
+      if(r.status==='binded_redirect')return {status:'already_bound'};
       if(String(r.status).startsWith('need_verifycode'))return {status:'verify'};
       return {status:r.status==='wait'?'wait':'expired'};
     }

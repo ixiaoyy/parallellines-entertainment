@@ -12,11 +12,11 @@ interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; s
 const DEFAULT_FILTERS: ReceiveFilters = { senderIds: [], skipOtherMentions: false };
 const MAX_SENDERS = 24;
 interface Scan { id: string; qr: string; expires: number }
-interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
+interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; hasOtherBinding?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
 
-function call<T>(client: MatrixClient, method: Method, path: string, body: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<T> {
-    return client.http.authedRequest<T>(method, API + path, undefined, body, {
+function call<T>(client: MatrixClient, method: Method, path: string, body: Record<string, unknown> | undefined, signal?: AbortSignal, query?: Record<string, string>): Promise<T> {
+    return client.http.authedRequest<T>(method, API + path, query, body, {
         prefix: "",
         localTimeoutMs: 40_000,
         abortSignal: signal,
@@ -24,19 +24,19 @@ function call<T>(client: MatrixClient, method: Method, path: string, body: Recor
 }
 
 /** 只在打开选人模式时读取本房候选；实际可选范围由微信桥验证。 */
-function WechatSenderChoices({ client, selected, onChange }: {
-    client: MatrixClient; selected: string[]; onChange: (ids: string[]) => void;
+function WechatSenderChoices({ client, roomId, selected, onChange }: {
+    client: MatrixClient; roomId: string; selected: string[]; onChange: (ids: string[]) => void;
 }): JSX.Element {
     const [options, setOptions] = useState<SenderOption[]>();
     const [failed, setFailed] = useState(false);
     const [retry, setRetry] = useState(0);
     useEffect(() => {
         const controller = new AbortController();
-        void call<{ senders: SenderOption[] }>(client, Method.Get, "/sender-options", undefined, controller.signal)
+        void call<{ senders: SenderOption[] }>(client, Method.Get, "/sender-options", undefined, controller.signal, { room: roomId })
             .then(result => { if (!controller.signal.aborted) setOptions(result.senders); },
                   () => { if (!controller.signal.aborted) setFailed(true); });
         return () => controller.abort();
-    }, [client, retry]);
+    }, [client, roomId, retry]);
     if (failed) return <p>无法读取发送者。 <button type="button" onClick={() => {
         setFailed(false); setRetry(n => n + 1);
     }}>重试</button></p>;
@@ -135,10 +135,13 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                     setNotice(p.status === "scanned" ? "已扫码，请在微信确认授权。" : "等待微信扫码。");
                     timer = setTimeout(() => void poll(), 1300);
                 }
-            } catch {
+            } catch (error) {
                 if (!abort.signal.aborted) {
                     setScan(undefined);
-                    setNotice("没有完成绑定。请取消后重试，或等当前二维码过期。");
+                    const detail = error as { data?: { code?: string } };
+                    setNotice(detail?.data?.code === "WECHAT_BOT_REUSED"
+                        ? "微信没有给这个房间分配新机器人。Tavern 没有替换原来的绑定。"
+                        : "没有完成绑定。请稍后重试。");
                 }
             }
         };
@@ -197,7 +200,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
     const unlink = async (): Promise<void> => {
         setBusy(true);
         try {
-            await call(client, Method.Delete, "", undefined);
+            await call(client, Method.Delete, "", undefined, undefined, { room: roomId });
             setEligibility({ ...eligibility, binding: null });
             setNotice("已解除，以后的消息不会再转发。");
         } catch { setNotice("没有解除成功，请重试。"); }
@@ -208,7 +211,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         if (!eligibility.binding) return;
         setBusy(true);
         try {
-            const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { receiveMode: mode, syncOwn: own, filters: nextFilters });
+            const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { room: roomId, receiveMode: mode, syncOwn: own, filters: nextFilters });
             setEligibility({ ...eligibility, binding: result.binding });
             setNotice("接收偏好已保存。");
         } catch { setNotice("保存失败，请重试。"); }
@@ -223,7 +226,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
             <option value="all">接收全部新消息</option>
             <option value="selected">只收选中发送者</option>
         </select></label>
-        {mode === "selected" && (open || inDialog) && <WechatSenderChoices client={client} selected={filters.senderIds}
+        {mode === "selected" && (open || inDialog) && <WechatSenderChoices client={client} roomId={roomId} selected={filters.senderIds}
             onChange={senderIds => void update(mode, own, { ...filters, senderIds })} />}
         <label><input type="checkbox" checked={filters.skipOtherMentions}
             onChange={e => void update(mode, own, { ...filters, skipOtherMentions: e.target.checked })} />
@@ -249,7 +252,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 <p>{eligibility.allowed ? "已绑定。" : "已绑定，转发已暂停。"}</p>
                 {preferences}
                 <button type="button" disabled={busy} onClick={() => void unlink()}>解除绑定</button>
-            </> : !eligibility.allowed ? null : eligibility.binding ? <p>你的微信已绑定另一个房间。请先到原房间解除绑定。</p> : scan ? <>
+            </> : !eligibility.allowed ? null : scan ? <>
                 <img src={scan.qr} alt="微信 ClawBot 授权二维码" width={240} height={240} />
                 {verify && <form onSubmit={event => { event.preventDefault(); setSubmittedPin(pin); }}>
                     <label>微信验证码 <input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{4,8}"
@@ -258,6 +261,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 </form>}
                 <button type="button" disabled={busy} onClick={() => void cancel()}>取消</button>
             </> : <>
+                {eligibility.hasOtherBinding && <p>本房间要单独扫码。若微信提示替换原助手，请取消。</p>}
                 <p>点击「确认绑定」，即同意你在本房间发的新文字消息转发到其他已绑定成员的微信。不转发历史消息。</p>
                 <button type="button" disabled={busy} onClick={() => void begin()}>确认绑定</button>
             </>}
