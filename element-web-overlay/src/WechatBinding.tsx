@@ -5,8 +5,12 @@ import BaseDialog from "../../components/views/dialogs/BaseDialog";
 import { isTavernClient } from "./RoomInvites";
 
 const API = "/_pingx/wechat/v1";
-type ReceiveMode = "all" | "mentions";
-interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean }
+type ReceiveMode = "all" | "mentions" | "selected";
+interface ReceiveFilters { senderIds: string[]; skipOtherMentions: boolean }
+interface SenderOption { id: string; name: string; ai: boolean }
+interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; syncOwn: boolean; filters?: ReceiveFilters }
+const DEFAULT_FILTERS: ReceiveFilters = { senderIds: [], skipOtherMentions: false };
+const MAX_SENDERS = 24;
 interface Scan { id: string; qr: string; expires: number }
 interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
@@ -17,6 +21,52 @@ function call<T>(client: MatrixClient, method: Method, path: string, body: Recor
         localTimeoutMs: 40_000,
         abortSignal: signal,
     });
+}
+
+/** 只在打开选人模式时读取本房候选；实际可选范围由微信桥验证。 */
+function WechatSenderChoices({ client, selected, onChange }: {
+    client: MatrixClient; selected: string[]; onChange: (ids: string[]) => void;
+}): JSX.Element {
+    const [options, setOptions] = useState<SenderOption[]>();
+    const [failed, setFailed] = useState(false);
+    const [retry, setRetry] = useState(0);
+    useEffect(() => {
+        const controller = new AbortController();
+        void call<{ senders: SenderOption[] }>(client, Method.Get, "/sender-options", undefined, controller.signal)
+            .then(result => { if (!controller.signal.aborted) setOptions(result.senders); },
+                  () => { if (!controller.signal.aborted) setFailed(true); });
+        return () => controller.abort();
+    }, [client, retry]);
+    if (failed) return <p>无法读取发送者。 <button type="button" onClick={() => {
+        setFailed(false); setRetry(n => n + 1);
+    }}>重试</button></p>;
+    if (!options) return <p role="status">正在读取发送者…</p>;
+    const missing = selected.filter(id => !options.some(option => option.id === id));
+    const group = (ai: boolean, label: string): JSX.Element | null => {
+        const items = options.filter(option => option.ai === ai);
+        if (!items.length) return null;
+        return <div role="group" aria-label={label}>
+            <strong>{label}</strong>
+            {items.map(option => {
+                const checked = selected.includes(option.id);
+                return <label key={option.id}>
+                    <input type="checkbox" checked={checked} disabled={!checked && selected.length >= MAX_SENDERS}
+                        onChange={() => onChange(checked ? selected.filter(id => id !== option.id) : [...selected, option.id])} />
+                    {option.name}
+                </label>;
+            })}
+        </div>;
+    };
+    return <>
+        {options.length === 0 && <p>当前没有可选发送者。</p>}
+        <div className="mx_TavernWechatBinding_senders">
+            {group(false, "已绑定成员")}
+            {group(true, "房间 AI")}
+        </div>
+        {selected.length >= MAX_SENDERS && <p>最多选 {MAX_SENDERS} 个发送者。</p>}
+        {!!missing.length && <p>{missing.length} 项已不可用。 <button type="button"
+            onClick={() => onChange(selected.filter(id => !missing.includes(id)))}>移除不可用项</button></p>}
+    </>;
 }
 
 export function TavernWechatBinding(props: { client: MatrixClient; roomId: string }): JSX.Element | null {
@@ -153,11 +203,12 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         } catch { setNotice("没有解除成功，请重试。"); }
         finally { setBusy(false); }
     };
-    const update = async (mode: ReceiveMode, own: boolean): Promise<void> => {
+    const filters = eligibility.binding?.filters ?? DEFAULT_FILTERS;
+    const update = async (mode: ReceiveMode, own: boolean, nextFilters = filters): Promise<void> => {
         if (!eligibility.binding) return;
         setBusy(true);
         try {
-            const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { receiveMode: mode, syncOwn: own });
+            const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { receiveMode: mode, syncOwn: own, filters: nextFilters });
             setEligibility({ ...eligibility, binding: result.binding });
             setNotice("接收偏好已保存。");
         } catch { setNotice("保存失败，请重试。"); }
@@ -168,8 +219,16 @@ function WechatBinding({ client, roomId, inDialog = false }: {
     const preferences = <fieldset disabled={busy}>
         <legend>微信接收偏好</legend>
         <label>接收范围 <select value={mode} onChange={e => void update(e.target.value as ReceiveMode, own)}>
-            <option value="mentions">只接收 @ 我</option><option value="all">接收全部新消息</option>
+            <option value="mentions">只接收 @ 我</option>
+            <option value="all">接收全部新消息</option>
+            <option value="selected">只收选中发送者</option>
         </select></label>
+        {mode === "selected" && (open || inDialog) && <WechatSenderChoices client={client} selected={filters.senderIds}
+            onChange={senderIds => void update(mode, own, { ...filters, senderIds })} />}
+        <label><input type="checkbox" checked={filters.skipOtherMentions}
+            onChange={e => void update(mode, own, { ...filters, skipOtherMentions: e.target.checked })} />
+            跳过 @ 别人、回复别人和 @ 全体
+        </label>
         <label><input type="checkbox" checked={own} onChange={e => void update(mode, e.target.checked)} />
             同步我在房间发的消息到微信</label>
     </fieldset>;

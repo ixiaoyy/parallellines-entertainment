@@ -7,7 +7,8 @@ function setup(){
   let now=1000000,id=0;
   const inbound=[],outbound=[],allowed=new Set([r+a,r+b,s+c,r+d]);
   const matrix={whoami:async x=>({a,b,c,d})[x],permitted:async(room,user)=>allowed.has(room+user),
-    isRoomBot:(room,sender)=>sender===bot,send:async (room,item)=>inbound.push({room,...item})};
+    isRoomBot:(room,sender)=>sender===bot,send:async (room,item)=>inbound.push({room,...item}),
+    messageNames:async(room,user)=>({roomName:room===r?'小家子':'其他房间',senderName:{[a]:'小脚丫',[b]:'小树',[c]:'小河'}[user]})};
   const wechat={start:async()=>{const challenge=String(++id);return {challenge,content:'qr-'+challenge};},
     status:async qr=>({status:'confirmed',credentials:{owner:'owner'+qr.challenge,bot:'bot'+qr.challenge,token:'secret'+qr.challenge}}),
     client:creds=>async (op,{msg})=>outbound.push({account:creds.owner,recipient:msg.to_user_id,context:msg.context_token,body:msg.item_list[0].text_item.text})};
@@ -117,4 +118,68 @@ test('仅识别 Matrix 原生 @ 我，可独立同步房间自发消息，微信
   await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$new'));
   assert.equal(x.inbound.length,2);
   assert.deepEqual(x.outbound.map(o=>o.recipient),['owner2']);
+});
+test('微信首行标明房间名、简短房间号和发言人，正文与接收规则不变',async()=>{
+  const x=setup();
+  await x.enroll('a',r); await x.enroll('b',r); await x.enroll('d',r);
+  await x.hub.fromWechat('bot2',x.wx(2,'Bob context'));
+  await x.hub.fromWechat('bot3',x.wx(3,'Dave context'));
+  let lookups=0;
+  const lookup=x.matrix.messageNames;
+  x.matrix.messageNames=(room,user)=>{lookups++;return lookup(room,user);};
+  await x.hub.fromMatrix(r,x.mx(a,{body:'反向测试\n第二行'},undefined,r,'$label'));
+  assert.equal(lookups,1);
+  assert.equal(x.outbound.length,2);
+  for(const {body} of x.outbound){
+    assert.match(body,/^小家子（房间号 [0-9A-F]{6}）· 小脚丫\n反向测试\n第二行$/);
+    assert.ok(!body.includes(a)&&!body.includes(r));
+  }
+});
+test('个人选人和 AI 过滤：只收选中来源，识别他人回复及全体提及',async()=>{
+  const x=setup();
+  const ai='@bot_sakana:matrix.pingxingxian.space',unknown='@bot_other:matrix.pingxingxian.space';
+  x.allowed.add(r+ai); x.allowed.add(r+unknown);
+  // 测试候选目录仅包含本房实际已绑定成员和登记的 AI。
+  x.matrix.senderOptions=async (room,_token,bound)=>{
+    assert.equal(room,r);
+    return [...bound.map(id=>({id,name:id,ai:false})),{id:ai,name:'Sakana',ai:true}];
+  };
+  x.matrix.isAISender=async(room,id)=>room===r&&id===ai;
+  const references=[];
+  x.matrix.replySender=async(room,id)=>{
+    assert.equal(room,r); references.push(id);
+    return {'$to_b':b,'$to_a':a}[id]??null;
+  };
+  x.matrix.messageNames=async(_room,id)=>({roomName:'小家子',senderName:id===ai?'Sakana':'小脚丫'});
+  await x.enroll('a',r); await x.enroll('b',r); await x.enroll('c',s); await x.enroll('d',r);
+  await x.hub.fromWechat('bot2',x.wx(2,'context'));
+  await x.hub.preferences('a','all',false);
+  await x.hub.fromWechat('bot1',x.wx(1,'context a'));
+  x.outbound.length=0;
+  assert.deepEqual((await x.hub.senderOptions('b')).map(x=>[x.id,x.ai]),[[a,false],[d,false],[ai,true]]);
+  await assert.rejects(x.hub.preferences('b','selected',false,{senderIds:[c],skipOtherMentions:true}),{code:'BAD_PREFERENCE'});
+  await assert.rejects(x.hub.preferences('b','selected',false,{senderIds:[unknown],skipOtherMentions:true}),{code:'BAD_PREFERENCE'});
+  await x.hub.preferences('b','selected',false,{senderIds:[a,ai],skipOtherMentions:true});
+  assert.ok(x.hub.matrixSenders(r).includes(ai));
+  assert.ok(!x.hub.matrixSenders(r).includes(unknown));
+  const n=(id,extra={},sender=ai)=>x.mx(sender,{msgtype:'m.notice',body:id,...extra},undefined,r,'$'+id);
+  const reply=id=>({'m.relates_to':{'m.in_reply_to':{event_id:id}}});
+  await x.hub.fromMatrix(r,x.mx(d,{'m.mentions':{user_ids:[b]}},undefined,r,'$unselected'));
+  await x.hub.fromMatrix(r,x.mx(a,{'m.mentions':{user_ids:[b]}},undefined,r,'$selected'));
+  await x.hub.fromMatrix(r,x.mx(a,{'m.mentions':{user_ids:[a,b]}},undefined,r,'$many'));
+  await x.hub.fromMatrix(r,n('broadcast',{'m.mentions':{room:true}}));
+  await x.hub.fromMatrix(r,n('another',reply('$to_a')));
+  await x.hub.fromMatrix(r,n('missing',reply('$gone')));
+  await x.hub.fromMatrix(r,n('plain'));
+  await x.hub.fromMatrix(r,n('direct',{...reply('$to_b'),body:'> <@bob> 旧消息\n> 引用的第二行\n\n新回复'}));
+  await x.hub.fromMatrix(r,n('unknown',{},unknown));
+  await x.hub.fromMatrix(r,n('edit',{'m.relates_to':{rel_type:'m.replace','m.in_reply_to':{event_id:'$to_b'}}}));
+  const received=x.outbound.filter(o=>o.recipient==='owner2').map(o=>o.body.split('\n').at(-1));
+  assert.deepEqual(received,['from room','plain','新回复']);
+  assert.deepEqual(references,['$to_a','$gone','$to_b']);
+  assert.ok(x.outbound.every(o=>o.recipient!=='owner1'||!o.body.includes('Sakana')));
+  await x.hub.preferences('b','all',false);
+  assert.deepEqual((await x.hub.status('b')).filters,{senderIds:[a,ai],skipOtherMentions:true});
+  await x.hub.fromMatrix(r,n('notSelectedMode'));
+  assert.equal(x.outbound.filter(o=>o.recipient==='owner2').length,3);
 });

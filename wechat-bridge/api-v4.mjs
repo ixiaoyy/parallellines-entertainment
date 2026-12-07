@@ -22,7 +22,7 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
       res.end(JSON.stringify(data));
     };
     const path=req.url?.split('?')[0];
-    if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences'&&path!==prefix+'/room-config')return send(404,{code:'NOT_FOUND'});
+    if(path!==prefix&&path!==prefix+'/scan'&&path!==prefix+'/confirm'&&path!==prefix+'/eligibility'&&path!==prefix+'/cancel'&&path!==prefix+'/preferences'&&path!==prefix+'/room-config'&&path!==prefix+'/sender-options')return send(404,{code:'NOT_FOUND'});
     if(req.headers.origin&&req.headers.origin!==allowedOrigin)return send(403,{code:'BAD_ORIGIN'});
     if(req.headers.origin===allowedOrigin&&allowedOrigin){
       res.setHeader('access-control-allow-origin',allowedOrigin);
@@ -37,11 +37,12 @@ export function createBindingApi(hub,{prefix='/api/wechat-binding',allowedOrigin
     const token=/^Bearer ([A-Za-z0-9._~-]{1,4096})$/.exec(req.headers.authorization??'')?.[1];
     if(!token)return send(401,{code:'SIGN_IN'});
     try {
+      if(path===prefix+'/sender-options'&&req.method==='GET')return send(200,{senders:await hub.senderOptions(token)});
       if(path===prefix && req.method==='GET')return send(200,{binding:await hub.status(token)});
       if(path===prefix && req.method==='DELETE'){await hub.unlink(token);return send(200,{binding:null});}
       if(req.method==='POST' && path!==prefix){
         const data=await body(req);
-        if(path===prefix+'/preferences')return send(200,await hub.preferences(token,data.receiveMode,data.syncOwn));
+        if(path===prefix+'/preferences')return send(200,await hub.preferences(token,data.receiveMode,data.syncOwn,data.filters));
         if(path===prefix+'/cancel'){await hub.cancel(token,data.id);return send(200,{status:'cancelled'});}
         if(path===prefix+'/eligibility')return send(200,await hub.eligibility(token,data.room));
         if(path===prefix+'/room-config'){

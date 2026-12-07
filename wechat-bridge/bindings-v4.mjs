@@ -5,7 +5,14 @@ const key = x => createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const normal = x => typeof x === 'string' && x.trim() && [...x].length <= 500;
 const roomId = x => typeof x === 'string' && /^![a-zA-Z0-9._~=-]+(?::(?:matrix\.)?pingxingxian\.space)?$/.test(x);
 const matrixId = x => typeof x === 'string' && /^@[a-z0-9._=\-/]{1,100}:(?:matrix\.)?pingxingxian\.space$/.test(x);
-const validMode = mode => ['all','mentions'].includes(mode);
+const validMode = mode => ['all','mentions','selected'].includes(mode);
+const maxSenders=24;
+const validFilters=filters=>filters&&Object.keys(filters).length===2&&
+  typeof filters.skipOtherMentions==='boolean'&&Array.isArray(filters.senderIds)&&
+  filters.senderIds.length<=maxSenders&&filters.senderIds.every(matrixId)&&
+  new Set(filters.senderIds).size===filters.senderIds.length;
+const selects=(b,user)=>b.receiveMode==='selected'&&b.filters?.senderIds.includes(user);
+const eventId=value=>typeof value==='string'&&value.startsWith('$')&&value.length<=255;
 const validCred = x => x && [x.owner,x.bot,x.token].every(y => typeof y === 'string' && y.length>0 && y.length<4096);
 export class BindingError extends Error {
   constructor(code){ super(code); this.code=code; }
@@ -16,7 +23,8 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   const sessions=new Map(), starting=new Map(), sent=new Map(), locks=new Set();
   for(const row of repository?.load()??[]){
     if(!matrixId(row.user)||!roomId(row.room)||!Number.isSafeInteger(row.since)||!validCred(row.wechat)||
-      byUser.has(row.user)||byBot.has(row.wechat.bot)||byOwner.has(row.wechat.owner))fail('INVALID_BINDING_STORE');
+      byUser.has(row.user)||byBot.has(row.wechat.bot)||byOwner.has(row.wechat.owner)||
+      (row.filters!==undefined&&!validFilters(row.filters))||(row.receiveMode==='selected'&&!row.filters))fail('INVALID_BINDING_STORE');
     insert({...row,receiveMode:validMode(row.receiveMode)?row.receiveMode:'all',syncOwn:row.syncOwn===true,wechat:{...row.wechat,origin:tencentOrigin(row.wechat.origin)},context:null,pending:new Map(),lease:randomUUID()});
   }
   function insert(b){
@@ -26,10 +34,11 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   }
   function persist(add,remove){
     repository?.save([...byUser.values()].filter(b=>b!==remove).concat(add?[add]:[])
-      .map(({user,room,since,wechat,receiveMode,syncOwn})=>({user,room,since,wechat,receiveMode,syncOwn})));
+      .map(({user,room,since,wechat,receiveMode,syncOwn,filters})=>({user,room,since,wechat,receiveMode,syncOwn,filters})));
   }
   function has(b){return byUser.get(b.user)===b;}
-  function view(b){return b && {room:b.room,boundAt:b.since,receiveMode:b.receiveMode,syncOwn:b.syncOwn};}
+  function view(b){return b && {room:b.room,boundAt:b.since,receiveMode:b.receiveMode,syncOwn:b.syncOwn,
+    ...(b.filters?{filters:b.filters}:{})};}
   async function actor(token){
     if(typeof token!=='string'||!token||token.length>4096) fail('SIGN_IN');
     const user=await matrix.whoami(token);
@@ -67,7 +76,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
   async function begin(token,room,consent,receiveMode='mentions',syncOwn=false){
     const user=await actor(token);
     if(consent!==true)fail('CONSENT_REQUIRED');
-    if(!validMode(receiveMode)||typeof syncOwn!=='boolean')fail('BAD_PREFERENCE');
+    if(!validMode(receiveMode)||receiveMode==='selected'||typeof syncOwn!=='boolean')fail('BAD_PREFERENCE');
     clearExpired();
     if(byUser.has(user))fail('ALREADY_BOUND');
     if(starting.has(user)||sessions.has(user))fail('SCAN_IN_PROGRESS');
@@ -109,13 +118,35 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
       return {status:'confirmed',binding:view(b)};
     } finally { s.busy=false; }
   }
-  async function preferences(token,receiveMode,syncOwn){
+  // 选项只从请求者已绑定的当前房间取；不接受客户端传入房间、AI 类型或昵称。
+  async function optionsFor(token,b){
+    await permitted(b.room,b.user);
+    const boundUsers=[...byRoom.get(b.room)??[]].filter(row=>row!==b).map(row=>row.user);
+    const options=await matrix.senderOptions(b.room,token,boundUsers);
+    if(!has(b))fail('NOT_BOUND');
+    return options.filter(option=>option.id!==b.user);
+  }
+  async function senderOptions(token){
+    const b=byUser.get(await actor(token));
+    if(!b)fail('NOT_BOUND');
+    return optionsFor(token,b);
+  }
+  async function preferences(token,receiveMode,syncOwn,filters){
     const user=await actor(token);
-    if(!validMode(receiveMode)||typeof syncOwn!=='boolean')fail('BAD_PREFERENCE');
+    if(!validMode(receiveMode)||typeof syncOwn!=='boolean'||(filters!==undefined&&!validFilters(filters)))fail('BAD_PREFERENCE');
     const b=byUser.get(user);
     if(!b)fail('NOT_BOUND');
-    persist({...b,receiveMode,syncOwn},b);
-    b.receiveMode=receiveMode;b.syncOwn=syncOwn;b.pending.clear();
+    const previous=b.filters;
+    const desired=filters??previous??{senderIds:[],skipOtherMentions:false};
+    const added=desired.senderIds.filter(id=>!previous?.senderIds.includes(id));
+    if(added.length){
+      const options=await optionsFor(token,b);
+      if(b.filters!==previous||added.some(id=>!options.some(option=>option.id===id)))fail('BAD_PREFERENCE');
+    }
+    // 老界面只提交范围和本人消息开关时，原筛选不丢；无筛选的绑定保持旧结构。
+    const next=receiveMode==='selected'||desired.senderIds.length||desired.skipOtherMentions?desired:undefined;
+    persist({...b,receiveMode,syncOwn,filters:next},b);
+    b.receiveMode=receiveMode;b.syncOwn=syncOwn;b.filters=next;b.pending.clear();
     return {binding:view(b)};
   }
   async function cancel(token,id){
@@ -176,39 +207,70 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     const opened=roomSince(room);
     if(opened===null||!byRoom.has(room)||e?.type!=='m.room.message'||e.room_id!==undefined&&e.room_id!==room||
       !Number.isSafeInteger(e.origin_server_ts)||e.origin_server_ts<opened||e.origin_server_ts>now()+30000||
-      typeof e.event_id!=='string'||!e.event_id.startsWith('$')||e.event_id.length>255||
-      e.content?.msgtype!=='m.text'||typeof e.content.body!=='string'||[...e.content.body].length>700||e.content['m.relates_to']||e.unsigned?.redacted_because)return [];
-    // Never accept a user-supplied bridge marker unless Matrix identifies our actual room bot.
+      !eventId(e.event_id)||typeof e.content?.body!=='string'||e.unsigned?.redacted_because)return [];
+    const relation=e.content['m.relates_to'];
+    const reply=relation?.['m.in_reply_to']?.event_id;
+    // 新筛选只处理普通回复；编辑和线程继续走原来的排除规则。
+    if(relation&&(!eventId(reply)||relation.rel_type!==undefined))return [];
+    if(!reply&&[...e.content.body].length>700)return [];
     const bridged=matrix.isRoomBot(room,e.sender);
-    const mark=bridged && e.content['space.pingxingxian.wechat'];
+    const mark=bridged&&e.content['space.pingxingxian.wechat'];
     const user=bridged?mark?.author:e.sender;
-    const body=bridged?(mark?.body??e.content.body):e.content.body;
-    if(!normal(body))return [];
+    const candidates=[...byRoom.get(room)].filter(b=>b.since<=e.origin_server_ts&&(!only||only===b));
+    if(!candidates.length)return [];
     const author=byUser.get(user);
-    if(!author||author.room!==room||author.since>e.origin_server_ts||
-       !await matrix.permitted(room,user)||!has(author))return [];
-    const mentions=e.content['m.mentions']?.user_ids;
-    const eligible=b=>b===author?!bridged&&b.syncOwn:b.receiveMode==='all'||(Array.isArray(mentions)&&mentions.includes(b.user));
-    const targets=[...byRoom.get(room)??[]].filter(b=>b.since<=e.origin_server_ts&&(!only||only===b)&&eligible(b));
+    // AI 不是个人扫码绑定，只有本人选中且角色目录确认的房内账号才允许同步。
+    const ai=!author&&!bridged&&candidates.some(b=>selects(b,user))&&!!await matrix.isAISender?.(room,user);
+    if((!ai&&(!author||author.room!==room||author.since>e.origin_server_ts))||
+      (e.content.msgtype!=='m.text'&&!(ai&&e.content.msgtype==='m.notice'))||
+      !await matrix.permitted(room,user)||author&&!has(author))return [];
+    let body=bridged?(mark?.body??e.content.body):e.content.body;
+    if(body.length>(reply?4096:1400))return [];
+    if(reply){
+      // Matrix 回复可能包含旧消息的纯文本引用；微信只发本次新增文字。
+      body=body.replace(/\r\n/g,'\n').replace(/^(?:>[^\n]*\n)+\n/,'');
+    }
+    if(!normal(body))return [];
+    const mentions=e.content['m.mentions'];
+    const mentioned=Array.isArray(mentions?.user_ids)?mentions.user_ids:[];
+    const unclearMentions=mentions?.user_ids!==undefined&&!Array.isArray(mentions.user_ids);
+    const replyTo=reply&&candidates.some(b=>b.receiveMode==='selected'&&b.filters?.skipOtherMentions&&(selects(b,user)||b===author&&b.syncOwn))
+      ?await matrix.replySender(room,reply):null;
+    const eligible=b=>{
+      if(reply&&b.receiveMode!=='selected')return false;
+      if(b.filters?.skipOtherMentions&&(unclearMentions||mentions?.room===true||mentioned.some(id=>id!==b.user)||(reply&&replyTo!==b.user)))return false;
+      if(ai)return selects(b,user);
+      if(b===author)return !bridged&&b.syncOwn;
+      return b.receiveMode==='selected'?selects(b,user):b.receiveMode==='all'||mentioned.includes(b.user);
+    };
+    const targets=candidates.filter(eligible);
+    const authorStillBound=()=>!author||has(author);
+    let names;
     return Promise.allSettled(targets.map(async b=>{
       const id=key(['wx',b.wechat.bot,room,b.since,e.event_id]);
       if(sent.has(id)){b.pending.delete(e.event_id);return false;}
-      if(!await matrix.permitted(room,b.user)||opened!==roomSince(room)||!has(b)||!has(author)||!eligible(b))return false;
+      if(!await matrix.permitted(room,b.user)||opened!==roomSince(room)||!has(b)||!authorStillBound()||!eligible(b))return false;
       if(matrix.event){
         b.pending.set(e.event_id,e.origin_server_ts);
         if(b.pending.size>20)b.pending.delete(b.pending.keys().next().value);
       }
       return sendOnce(id,async()=>{
-        if(opened!==roomSince(room)||!has(b)||!has(author)||!b.context||!eligible(b))return false;
+        if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.context||!eligible(b))return false;
+        // 发到微信的首行仅标明来源，不附完整 Matrix 房间或用户 ID。
+        const {roomName,senderName}=await (names??=matrix.messageNames(room,user));
+        if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.context||!eligible(b))return false;
+        const roomCode=key(['room-label',room]).slice(0,6).toUpperCase();
         const ok=await wxRespond(wechat.client(b.wechat),b.wechat,{id:key([b.wechat.bot,room,e.event_id]),context:b.context},
-          '[平行线] '+body,'pingx-room-v4');
+          roomName+'（房间号 '+roomCode+'）· '+senderName+'\n'+body,'pingx-room-v4');
         if(ok)b.pending.delete(e.event_id);
         return ok;
       });
     }));
   }
-  return {begin,confirm,cancel,unlink,eligibility,setRoom,preferences,fromWechat,fromMatrix,
-    matrixSenders:room=>[...byRoom.get(room)??[]].map(b=>b.user),
+  return {begin,confirm,cancel,unlink,eligibility,setRoom,preferences,senderOptions,fromWechat,fromMatrix,
+    // 轮询候选包含选中的 AI；实际收发时还要重新核角色、在房状态和接收规则。
+    matrixSenders:room=>[...new Set([...byRoom.get(room)??[]].flatMap(b=>
+      [b.user,...(b.receiveMode==='selected'?b.filters?.senderIds??[]:[])]))],
     leases:()=>[...byUser.values()].map(b=>({lease:b.lease,credentials:{...b.wechat}})),
     hasLease:lease=>[...byUser.values()].some(b=>b.lease===lease),
     status:async token=>view(byUser.get(await actor(token)))??null};

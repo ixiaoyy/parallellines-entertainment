@@ -26,10 +26,42 @@ export function makeWechatV4(http=fetch) {
   };
 }
 
-export function makeMatrixV4(rooms,http=fetch,selfService,crypto) {
+// 单行标识清除控制字符，不让昵称或房间名伪造换行；正文不截断。
+const displayLine=value=>[...(typeof value==='string'
+  ?value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'')].slice(0,100).join('');
+const memberName=(member,user)=>displayLine(member.displayname===user?'':member.displayname)||user.slice(1,user.indexOf(':'));
+
+export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) {
   const api=matrixOrigin+'/_matrix/client/v3', enc=encodeURIComponent;
   const request=(token,path,options={},ms=8000)=>json(api+path,{...options,
     headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}},ms,http);
+  let rolesCache;
+  const rolesPath=matrixOrigin+'/_synapse/client/tavern-flux/v1/roles';
+  // 复用 Synapse 的角色目录。缓存短时复用，发送者不能靠名字或客户端传参冒充 AI。
+  async function aiRoles(token){
+    if(rolesCache?.until>Date.now())return rolesCache.load;
+    const entry={until:Date.now()+60000};
+    entry.load=json(rolesPath,{method:'POST',headers:{Authorization:'Bearer '+token,
+      Origin:'https://tavern.pingxingxian.space','Content-Type':'application/json'},body:'{}'},8000,http,64*1024)
+      .then(value=>{
+        if(!Array.isArray(value.roles)||value.roles.length>32)throw Error('INVALID_TAVERN_ROLE_CATALOG');
+        const roles=new Map();
+        for(const role of value.roles){
+          if(!/^@bot_[a-z0-9_-]{1,96}:matrix\.pingxingxian\.space$/.test(role?.mxid)||
+            typeof role.name!=='string'||!role.name.trim()||roles.has(role.mxid))throw Error('INVALID_TAVERN_ROLE_CATALOG');
+          roles.set(role.mxid,role.name);
+        }
+        return roles;
+      }).catch(error=>{
+        // 旧 Synapse 若未提供角色目录，只返回普通成员，不自行信任其他账号。
+        if(error.status===404)return new Map();
+        entry.until=Date.now()+5000;
+        logger('MATRIX_AI_DIRECTORY_UNAVAILABLE');
+        throw error;
+      });
+    rolesCache=entry;
+    return entry.load;
+  }
   const state=(cfg,room,type,sk='',query='')=>request(cfg.token,'/rooms/'+enc(room)+'/state/'+type+'/'+enc(sk)+query);
   // 由服务端核对建房人和当前成员身份，不依赖浏览器角色或房间访问设置。
   async function ownerState(token,room,user){
@@ -136,6 +168,49 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto) {
       try{return (await state(cfg,room,'m.room.member',user)).membership==='join';}
       catch(e){if([401,403,404].includes(e.status))return false;throw e;}
     },
+    async senderOptions(room,token,boundUsers){
+      const [roles,members]=await Promise.all([
+        aiRoles(token),
+        json(api+'/rooms/'+enc(room)+'/joined_members',{headers:{Authorization:'Bearer '+token}},8000,http,1024*1024)
+      ]);
+      if(!members.joined||typeof members.joined!=='object'||Array.isArray(members.joined)){
+        throw Error('INVALID_MATRIX_ROOM_MEMBERS');
+      }
+      return [...new Set([...boundUsers,...roles.keys()])].filter(id=>Object.hasOwn(members.joined,id))
+        .map(id=>{
+          const member=members.joined[id], role=roles.get(id);
+          if(!member||typeof member!=='object')throw Error('INVALID_MATRIX_ROOM_MEMBER');
+          return {id,name:role?displayLine(role):memberName({displayname:member.display_name},id),ai:!!role};
+        });
+    },
+    async isAISender(room,user){
+      const cfg=rooms.get(room);
+      if(!cfg?.enabled)return false;
+      // 目录故障不挡普通成员消息；本轮不转发无法确认的 AI。
+      return aiRoles(cfg.token).then(roles=>roles.has(user),()=>false);
+    },
+    async replySender(room,id){
+      const cfg=rooms.get(room);
+      if(!cfg?.enabled)return null;
+      // 只读同房被回复事件的发送者；不读取或转发其明文正文。
+      const event=await request(cfg.token,'/rooms/'+enc(room)+'/event/'+enc(id))
+        .catch(e=>{
+          if(![403,404].includes(e.status))logger('MATRIX_REPLY_TARGET_UNAVAILABLE');
+          return null;
+        });
+      return event?.event_id===id&&(!event.room_id||event.room_id===room)?event.sender:null;
+    },
+    async messageNames(room,user){
+      const cfg=rooms.get(room);
+      if(!cfg?.enabled)throw Error('ROOM_NOT_ALLOWED');
+      // 同一条转发只取一次房间名和作者昵称；未设置房间名时用短标识区分。
+      const [name,member]=await Promise.all([
+        state(cfg,room,'m.room.name').catch(e=>{if(e.status===404)return {};throw e;}),
+        state(cfg,room,'m.room.member',user),
+      ]);
+      if(member.membership!=='join'||rooms.get(room)!==cfg)throw Error('ROOM_NOT_ALLOWED');
+      return {roomName:displayLine(name.name)||'未命名房间',senderName:memberName(member,user)};
+    },
     async send(room,item){
       const cfg=rooms.get(room);
       const mode=await roomMode(room,cfg);
@@ -143,10 +218,7 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto) {
       // 展示绑定成员在当前房间的昵称；不公开微信内部标识，也不改变事件发送者。
       const member=await state(cfg,room,'m.room.member',item.author);
       if(member.membership!=='join'||rooms.get(room)!==cfg)throw Error('ROOM_NOT_ALLOWED');
-      const profile=typeof member.displayname==='string'&&member.displayname!==item.author
-        ?member.displayname.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'';
-      // 与绑定账号长度上限一致；兼容现有跨端转发的整条文本长度校验。
-      const name=[...profile].slice(0,100).join('')||item.author.slice(1,item.author.indexOf(':'));
+      const name=memberName(member,item.author);
       const label=name+' · 来自微信';
       const html=text=>text.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
       const content={msgtype:'m.text',body:label+'\n'+item.body,format:'org.matrix.custom.html',

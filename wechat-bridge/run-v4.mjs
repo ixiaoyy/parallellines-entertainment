@@ -53,14 +53,15 @@ try{
   }
   const sdk=createRequire(import.meta.url)('@vector-im/matrix-bot-sdk');
   const crypto=makeMatrixCrypto({stateDir:join(dirname(path),'matrix-crypto'),sdk});
-  const matrix=makeMatrixV4(rooms,fetch,setup,crypto),wechat=makeWechatV4();
+  const logger=marker=>console.warn(marker);
+  const matrix=makeMatrixV4(rooms,fetch,setup,crypto,logger),wechat=makeWechatV4();
   const hub=makeBindings({matrix,wechat,repository:bindingVault(join(dirname(path),'bindings.enc.json'),key)});
   const qrcode=createRequire(import.meta.url)('qrcode');
   const srv=createBindingApi(hub,{prefix:'/_pingx/wechat/v1',allowedOrigin:'https://tavern.pingxingxian.space',
     renderQR:text=>qrcode.toDataURL(text,{type:'image/png',width:288,margin:3})});
   const address=process.env.PINGX_WECHAT_CONTAINER_NETWORK==='1'?'0.0.0.0':'127.0.0.1';
   srv.listen(port,address,()=>console.log('WECHAT_BINDING_READY'));
-  const stop=startWorkers(hub,matrix,wechat,rooms,{logger:marker=>console.warn(marker)});
+  const stop=startWorkers(hub,matrix,wechat,rooms,{logger});
   let stopping=false;
   const shutdown=()=>{
     if(stopping)return;

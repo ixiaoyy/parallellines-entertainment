@@ -15,10 +15,24 @@ export function wxHeaders(token, post = true) {
       'X-WECHAT-UIN':Buffer.from(String(randomInt(0x100000000))).toString('base64')} : {}),
     ...(token ? {Authorization:'Bearer '+token}: {}) };
 }
-export async function json(url, options = {}, ttl = 10000, http = fetch) {
+export async function json(url, options = {}, ttl = 10000, http = fetch, maxBytes) {
   const r = await http(url, {...options, redirect:'error', signal:AbortSignal.timeout(ttl)});
   if (!r.ok) throw Object.assign(Error('HTTP '+r.status), {status:r.status});
-  return JSON.parse(await r.text(), (key,value,ctx) => key === 'message_id' && typeof value === 'number' ? ctx.source : value);
+  const parse=text=>JSON.parse(text, (key,value,ctx) => key === 'message_id' && typeof value === 'number' ? ctx.source : value);
+  if(maxBytes===undefined)return parse(await r.text());
+  // 房间成员目录可能很大；按实际响应字节限制读取，不只信任 Content-Length。
+  const reader=r.body.getReader(), chunks=[];
+  let size=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>maxBytes){await reader.cancel();throw Error('MATRIX_RESPONSE_TOO_LARGE');}
+      chunks.push(value);
+    }
+  }finally{reader.releaseLock();}
+  return parse(Buffer.concat(chunks).toString('utf8'));
 }
 export function wxClient({origin,token}, http = fetch) {
   const base = tencentOrigin(origin);
