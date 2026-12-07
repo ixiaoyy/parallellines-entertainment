@@ -6,7 +6,7 @@ import Modal from "../../Modal";
 import BaseDialog from "../../components/views/dialogs/BaseDialog";
 import AccessibleButton from "../../components/views/elements/AccessibleButton";
 import { getCurrentLanguage } from "../../languageHandler";
-import { type PaidTavernRole, TAVERN_PAID_ROLES, useTavernPaidRoles } from "./PaidRoles";
+import { type PaidTavernRole, TAVERN_PAID_ROLES } from "./PaidRoles";
 import { isTavernClient } from "./RoomInvites";
 import { SakanaRoomContextControls } from "./SakanaRoomContext";
 
@@ -71,7 +71,7 @@ function inviteErrorMessage(error: unknown, name: string): string {
 }
 
 type ModelOption = { id: string; label: string };
-type ModelOptions = { options: ModelOption[]; selected_model_id: string; can_edit: boolean; renewable_expires_at?: number };
+type ModelOptions = { options: ModelOption[]; selected_model_id: string; reasoning_effort?: string; can_edit: boolean; renewable_expires_at?: number };
 
 function currentClient(client: MatrixClient): boolean {
     return MatrixClientPeg.get() === client && isTavernClient(client);
@@ -100,6 +100,8 @@ function isModelOptions(value: unknown): value is ModelOptions {
     return typeof value === "object" && value !== null && "options" in value && Array.isArray(value.options) &&
         value.options.every(isModelOption) && "selected_model_id" in value && typeof value.selected_model_id === "string" &&
         "can_edit" in value && typeof value.can_edit === "boolean" &&
+        (!("reasoning_effort" in value) || typeof value.reasoning_effort === "string" &&
+            EFFORT_LEVELS.some((level) => level === value.reasoning_effort)) &&
         (!("renewable_expires_at" in value) || (!value.can_edit &&
             typeof value.renewable_expires_at === "number" && Number.isSafeInteger(value.renewable_expires_at) &&
             value.renewable_expires_at > 0));
@@ -138,6 +140,26 @@ function availableModel(data: ModelOptions | undefined, choice: string | null): 
     // 没有可用默认或原选择已下架时留空，不自动改用第一个选项。
     const id = choice ?? data?.selected_model_id;
     return id && data?.options.some((option) => option.id === id) ? id : "";
+}
+
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+// 只开放网关已核实支持的档位；其他模型保留默认设置。
+function modelEfforts(modelId: string): string[] {
+    return modelId === "gpt-6.2-sol" || modelId === "gpt-6.2-astra" ? EFFORT_LEVELS : [];
+}
+
+function FluxEffortPicker({ modelId, effort, disabled, onChange }: {
+    modelId: string; effort: string; disabled: boolean; onChange: (effort: string) => void;
+}): JSX.Element {
+    const levels = modelEfforts(modelId);
+    const labels = [translated("低", "Low"), translated("中", "Medium"), translated("高", "High"),
+        translated("很高", "Extra high"), translated("最高", "Maximum")];
+    return <p><label>{translated("推理强度", "Reasoning effort")}{" "}
+        <select value={effort} disabled={disabled || !levels.length} onChange={(event) => onChange(event.target.value)}>
+            <option value="">{translated("使用模型默认", "Use model default")}</option>
+            {levels.map((level, index) => <option key={level} value={level}>{labels[index]}</option>)}
+        </select>
+    </label></p>;
 }
 
 function FluxModelPicker({ data, modelId, disabled, onChange }: {
@@ -195,9 +217,11 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
     const [busy, setBusy] = useState(false);
     const [amount, setAmount] = useState("");
     const [choice, setChoice] = useState<string | null>(null);
+    const [effortChoice, setEffortChoice] = useState<string | null>(null);
     const [status, setStatus] = useState("");
     const { data: models, error: modelError, reload: reloadModels } = useFluxModelOptions(client, role, roomId, eligible);
     const modelId = availableModel(models, choice);
+    const effort = modelEfforts(modelId).includes(effortChoice ?? "") ? effortChoice ?? "" : "";
     const micros = parseFluxLimitMicros(amount);
     useEffect(() => () => inFlight.current?.abort(), []);
 
@@ -209,15 +233,15 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
         onBusyChange(true);
         setStatus("");
         try {
-            // 同一弹窗内，仅同一角色、模型和金额的重试复用首次操作 ID。
-            const requestKey = `${role.id}:${micros}:${modelId}`;
+            // 同一弹窗内，仅同一角色、模型、推理强度和金额的重试复用首次操作 ID。
+            const requestKey = `${role.id}:${micros}:${modelId}:${effort}`;
             let requestId = requestIds.get(requestKey);
             if (!requestId) {
                 requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
                 requestIds.set(requestKey, requestId);
             }
             const data = await fluxRequest<{ status?: string }>(
-                client, role, "invite", { room_id: roomId, request_id: requestId, limit_usd_micros: micros, model_id: modelId },
+                client, role, "invite", { room_id: roomId, request_id: requestId, limit_usd_micros: micros, model_id: modelId, ...(effort ? { reasoning_effort: effort } : {}) },
                 controller.signal,
             );
             if (controller.signal.aborted || !currentClient(client)) return;
@@ -248,10 +272,11 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
             <p>{translated(role.inviteNoticeZh, role.inviteNoticeEn)}</p>
             <p>{translated("启用后授权不会自动到期；机器人后续调用仍使用你的钱包和已设置的金额上限。",
                            "Once active, authorization does not expire automatically. Future calls still use your wallet and the spending limit you set.")}</p>
-            {models
-                ? <FluxModelPicker data={models} modelId={modelId} disabled={busy || disabled}
-                      onChange={(id) => { setChoice(id); setStatus(""); }} />
-                : <FluxModelLoadStatus error={modelError} name={role.shortName} reload={reloadModels} />}
+            {models ? <>
+                <FluxModelPicker data={models} modelId={modelId} disabled={busy || disabled}
+                    onChange={(id) => { setChoice(id); if (!modelEfforts(id).includes(effort)) setEffortChoice(""); setStatus(""); }} />
+                {modelId && <FluxEffortPicker modelId={modelId} effort={effort} disabled={busy || disabled} onChange={setEffortChoice} />}
+            </> : <FluxModelLoadStatus error={modelError} name={role.shortName} reload={reloadModels} />}
             <details>
                 <summary>{translated("设置可选上限（美元）", "Set an optional USD limit")}</summary>
                 <label>
@@ -274,15 +299,19 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
     );
 }
 
-export function TavernPaidRoleRoomModelButtons({ client, room }: { client: MatrixClient; room: Room }): JSX.Element {
-    const roles = useTavernPaidRoles(currentClient(client) ? client : null);
-    return <>{roles.map((role) =>
-        <TavernPaidRoleRoomModelButton key={role.id} client={client} room={room} role={role} />)}
-        <SakanaRoomContextControls client={client} room={room} />
-    </>;
+/** 只在当前角色的房间资料中提供设置，不占用房间标题。 */
+export function TavernPaidRoleProfileControls({ client, roomId, role }: {
+    client: MatrixClient; roomId: string; role: PaidTavernRole;
+}): JSX.Element | null {
+    const room = client.getRoom(roomId);
+    if (!room || !currentClient(client)) return null;
+    return <div>
+        <TavernPaidRoleRoomModelButton client={client} room={room} role={role} />
+        {role.id === "sakana" && <SakanaRoomContextControls client={client} room={room} />}
+    </div>;
 }
 
-/** 房间标题中的入口只在服务端确认原付款人可修改后显示。 */
+/** 角色资料中的入口只在服务端确认原付款人可修改后显示。 */
 function TavernPaidRoleRoomModelButton({ client, room, role }: {
     client: MatrixClient;
     room: Room;
@@ -450,13 +479,18 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
 }): JSX.Element {
     const { data, error, reload } = useFluxModelOptions(client, role, roomId, true);
     const [choice, setChoice] = useState<string | null>(null);
+    const [effortChoice, setEffortChoice] = useState<string | null>(null);
     const [status, setStatus] = useState("");
     const [busy, setBusy] = useState(false);
     const inFlight = useRef<AbortController | undefined>(undefined);
     useEffect(() => () => inFlight.current?.abort(), []);
 
     const modelId = availableModel(data, choice);
-    const canSave = Boolean(data?.can_edit && data.selected_model_id && modelId && modelId !== data.selected_model_id);
+    const savedEffort = data?.reasoning_effort ?? "";
+    const draftEffort = effortChoice ?? savedEffort;
+    const effort = modelEfforts(modelId).includes(draftEffort) ? draftEffort : "";
+    const canSave = Boolean(data?.can_edit && data.selected_model_id && modelId &&
+        (modelId !== data.selected_model_id || effort !== savedEffort));
     const renew = async (): Promise<void> => {
         const expected = data?.renewable_expires_at;
         if (!expected || inFlight.current || !currentClient(client)) return;
@@ -491,11 +525,12 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
         setStatus("");
         try {
             // 传入刚看到的模型；另一个窗口已改时不得覆盖，须先刷新再另选。
-            const result = await fluxRequest<{ model_id?: string }>(client, role, "set-model", {
+            const result = await fluxRequest<{ model_id?: string; reasoning_effort?: string }>(client, role, "set-model", {
                 room_id: roomId, model_id: modelId, expected_model_id: data.selected_model_id,
+                reasoning_effort: effort, expected_reasoning_effort: savedEffort,
             }, controller.signal);
             if (controller.signal.aborted || !currentClient(client)) return;
-            if (result.model_id !== modelId) throw new Error("flux_invalid_room_model");
+            if (result.model_id !== modelId || result.reasoning_effort !== effort) throw new Error("flux_invalid_room_model");
             onFinished();
         } catch (issue) {
             if (controller.signal.aborted || !currentClient(client)) return;
@@ -503,6 +538,7 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
                 case "M_TAVERN_FLUX_MODEL_CHANGED":
                 case "M_TAVERN_FLUX_STATE_CHANGED":
                     setChoice(null);
+                    setEffortChoice(null);
                     reload();
                     setStatus(translated("房间的模型或授权已变化。请查看当前状态再选择。", "The room’s model or authorization changed. Review the current settings before choosing."));
                     break;
@@ -514,6 +550,7 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
                 case "M_TAVERN_FLUX_FORBIDDEN":
                 case "M_TAVERN_FLUX_WALLET_UNAVAILABLE":
                     setChoice(null);
+                    setEffortChoice(null);
                     reload();
                     setStatus(translated(`你目前无法更改此房间的 ${role.shortName} 模型。`, `You cannot change ${role.shortName}’s model in this room right now.`));
                     break;
@@ -546,9 +583,10 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
                         <p>{translated("新请求使用新模型，进行中的请求按原模型结算。本房间的费用上限和付款人不变。",
                                        "New requests use the new model. In-progress requests use the original model. The room’s limit and payer stay the same.")}</p>
                         {savedUnavailable && <p>{translated("当前模型暂不可用：", "The current model is unavailable: ")}{data.selected_model_id}</p>}
-                        <FluxModelPicker data={data} modelId={modelId} disabled={busy} onChange={(id) => { setChoice(id); setStatus(""); }} />
+                        <FluxModelPicker data={data} modelId={modelId} disabled={busy} onChange={(id) => { setChoice(id); if (!modelEfforts(id).includes(effort)) setEffortChoice(""); setStatus(""); }} />
+                        <FluxEffortPicker modelId={modelId} effort={effort} disabled={busy} onChange={(value) => { setEffortChoice(value); setStatus(""); }} />
                         <AccessibleButton kind="primary" element="button" type="button" disabled={busy || !canSave} onClick={save}>
-                            {translated("保存模型", "Save model")}
+                            {translated("保存设置", "Save settings")}
                         </AccessibleButton>
                     </>
                     : <FluxModelLoadStatus error={error} name={role.shortName} reload={reload} />}

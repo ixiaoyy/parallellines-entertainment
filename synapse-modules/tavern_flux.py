@@ -181,6 +181,11 @@ def gateway_role(role):
     return {} if role == FLUX_ROLE else {"role_id": role}
 
 
+def reasoning_effort_valid(value):
+    """核对公开合同中的空值与五个显式档位；型号兼容性由网关决定。"""
+    return isinstance(value, str) and value in ("", "low", "medium", "high", "xhigh", "max")
+
+
 def model_id_valid(value):
     """只接收网关可核对的精确模型标识，不允许客户端传渠道、价格或付款人。"""
     return isinstance(value, str) and bool(MODEL_ID.fullmatch(value))
@@ -322,7 +327,7 @@ class TavernFlux:
         api.register_third_party_rules_callbacks(check_event_allowed=self.check_flux_invite)
 
     async def roles_catalog(self, _inviter, body):
-        """向已认证酒馆前端返回公开付费角色目录（不含任何密钥或人设正文）。"""
+        """向已认证的多人聊天室前端返回公开付费角色目录（不含任何密钥或人设正文）。"""
         if body != {}:
             reject(400, "M_INVALID_PARAM")
         return {"roles": list(self.role_catalog)}
@@ -414,7 +419,8 @@ class TavernFlux:
         options, current, editable = value.get("options"), value.get("selected_model_id"), value.get("can_edit")
         renewable = value.get("renewable_expires_at")
         base_fields = {"options", "selected_model_id", "can_edit"}
-        if (set(value) - {"renewable_expires_at"} != base_fields or not isinstance(options, list)
+        if (set(value) - {"renewable_expires_at", "reasoning_effort"} != base_fields
+                or ("reasoning_effort" in value and (not editable or not reasoning_effort_valid(value["reasoning_effort"]))) or not isinstance(options, list)
                 or len(options) > 16 or type(editable) is not bool
                 or ("renewable_expires_at" in value and (invite_event is None or editable
                     or type(renewable) is not int or not 0 < renewable <= MAX_SAFE_INTEGER))
@@ -496,16 +502,20 @@ class TavernFlux:
     async def set_model(self, inviter, body):
         """只更改同房原授权的模型；网关负责精确钱包归属及并发检查。"""
         room_id, model_id, expected = (body.get(key) for key in ("room_id", "model_id", "expected_model_id"))
-        if (set(body) - {"role_id"} != {"room_id", "model_id", "expected_model_id"} or not room_id_valid(room_id)
+        effort_keys = {"reasoning_effort", "expected_reasoning_effort"}
+        effort = {key: body[key] for key in effort_keys if key in body}
+        if (effort and (set(effort) != effort_keys or not all(map(reasoning_effort_valid, effort.values())))):
+            reject(400, "M_INVALID_PARAM")
+        if (set(body) - {"role_id"} - effort_keys != {"room_id", "model_id", "expected_model_id"} or not room_id_valid(room_id)
                 or not model_id_valid(model_id) or not model_id_valid(expected)):
             reject(400, "M_INVALID_PARAM")
         role = requested_role(body, self.roles)
         await self.model_room(room_id, inviter, self.roles[role], set_model=True)
         value = await self.gateway.request("POST", SET_MODEL, {
             "room_id": room_id, "inviter_mxid": inviter, "subject": await self.subject(inviter),
-            "model_id": model_id, "expected_model_id": expected, **gateway_role(role),
+            "model_id": model_id, "expected_model_id": expected, **effort, **gateway_role(role),
         })
-        if value != {"model_id": model_id}:
+        if value != {"model_id": model_id, **({"reasoning_effort": effort["reasoning_effort"]} if effort else {})}:
             unavailable()
         return value
 
@@ -549,7 +559,8 @@ class TavernFlux:
         """用当前 Matrix 登录人完成一次费用确认和邀请；重试只复用同一个授权。"""
         room_id, request_id, limit = (body.get(key) for key in ("room_id", "request_id", "limit_usd_micros"))
         required = {"room_id", "request_id", "limit_usd_micros"}
-        if (set(body) - {"model_id", "role_id"} != required or not room_id_valid(room_id)
+        if (set(body) - {"model_id", "role_id", "reasoning_effort"} != required
+                or ("reasoning_effort" in body and not reasoning_effort_valid(body["reasoning_effort"])) or not room_id_valid(room_id)
                 or not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id)
                 or type(limit) is not int or not 0 <= limit <= MAX_SAFE_INTEGER
                 or ("model_id" in body and not model_id_valid(body["model_id"]))):
@@ -568,6 +579,8 @@ class TavernFlux:
             }
             if "model_id" in body:
                 request["model_id"] = body["model_id"]
+            if "reasoning_effort" in body:
+                request["reasoning_effort"] = body["reasoning_effort"]
             value = await self.gateway.request("POST", ONE_CLICK_INTENT, request)
             intent, status = value.get("intent_id"), value.get("status")
             if not isinstance(intent, str) or not INTENT.fullmatch(intent) or status not in ("confirmed", "active"):

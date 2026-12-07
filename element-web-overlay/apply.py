@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check/apply the narrowly scoped Tavern overlay to a disposable official Element checkout."""
+"""Check/apply the narrowly scoped group chat overlay to a disposable official Element checkout."""
 
 import argparse
 from pathlib import Path
@@ -411,14 +411,13 @@ def invite_dialog(source):
 
 
 def room_header(source):
-    """把独立的付费角色模型入口接到房间标题，保留已有按钮和布局。"""
+    """保留房间标题原有按钮与微信绑定入口，角色设置移至资料。"""
     relative = WEB + "components/views/rooms/RoomHeader/RoomHeader.tsx"
     data = source_file(source, relative)
     data = replace_once(
         data,
         'import { SDKContext } from "../../../../contexts/SDKContext.ts";',
         'import { SDKContext } from "../../../../contexts/SDKContext.ts";\n'
-        'import { TavernPaidRoleRoomModelButtons } from "../../../../utils/tavern-invite/FluxFunding";\n'
         'import { TavernWechatBinding } from "../../../../utils/tavern-invite/WechatBinding";',
         relative,
     )
@@ -426,7 +425,6 @@ def room_header(source):
         data,
         '            {extraButtons}\n',
         '            {extraButtons}\n'
-        '            {sdkContext.client && <TavernPaidRoleRoomModelButtons client={sdkContext.client} room={room} />}\n'
         '            {sdkContext.client && <TavernWechatBinding client={sdkContext.client} roomId={room.roomId} />}\n',
         relative,
     )
@@ -434,7 +432,7 @@ def room_header(source):
 
 
 def role_profile_header(source):
-    """只为 Tavern 的两个精确角色身份在普通资料页名称下加简介。"""
+    """仅在精确匹配多人聊天室的两个角色身份时，在普通资料页名称下显示简介。"""
     relative = WEB + "components/views/right_panel/user_info/UserInfoHeaderView.tsx"
     data = source_file(source, relative)
     data = replace_once(
@@ -443,6 +441,7 @@ def role_profile_header(source):
         'import { useUserStatus } from "../../../../hooks/useUserStatus";\n'
         'import { useMatrixClientContext } from "../../../../contexts/MatrixClientContext";\n'
         'import { TAVERN_PAID_ROLES } from "../../../../utils/tavern-invite/PaidRoles";\n'
+        'import { TavernPaidRoleProfileControls } from "../../../../utils/tavern-invite/FluxFunding";\n'
         'import { isTavernClient } from "../../../../utils/tavern-invite/RoomInvites";',
         relative,
     )
@@ -465,6 +464,9 @@ def role_profile_header(source):
                         <Text as="p" size="sm" weight="regular" lang="zh-CN" style={{ margin: 0, textAlign: "center" }}>
                             {roleDescription}
                         </Text>
+                    )}
+                    {role && roleDescription && roomId && client && (
+                        <TavernPaidRoleProfileControls key={roomId + role.id} client={client} roomId={roomId} role={role} />
                     )}
                     {userStatus && <StatusTextView status={userStatus} />}''',
         relative,
