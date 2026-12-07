@@ -21,7 +21,7 @@ test('加密房间可由房主开启；只收解密文本，回发失败时不�
     if(path.endsWith('/account/whoami'))return reply({user_id:bot,device_id:'BRIDGE'});
     if(path.includes('/state/m.room.member/')){
       if(path.endsWith(bot))return joined?reply({membership:'join'}):reply({},404);
-      return reply({membership:'join'});
+      return reply({membership:'join',displayname:'小脚丫'});
     }
     if(path.endsWith('/invite')){assert.equal(token,'owner');return reply({});}
     if(path.endsWith('/join/'+room)){joined=true;return reply({room_id:room});}
@@ -48,7 +48,9 @@ test('加密房间可由房主开启；只收解密文本，回发失败时不�
     },
     async encode(_cfg,id,content){
       assert.equal(id,room);
-      assert.equal(content.body,'[微信 '+owner+'] from wechat');
+      assert.equal(content.body,'小脚丫 · 来自微信\nfrom wechat');
+      assert.equal(content.formatted_body,'<strong>小脚丫 · 来自微信</strong><br>from wechat');
+      assert.deepEqual(content['space.pingxingxian.wechat'],{author:owner,body:'from wechat'});
       if(!canEncrypt)throw Error('key claim failed');
       return {algorithm,ciphertext:'encrypted-out'};
     }
@@ -106,4 +108,34 @@ test('同一机器人只用一个同步游标，单房断层不影响另一房',
   assert.deepEqual(calls.slice(0,2),[[[first,second],undefined],[[first,second],'base']]);
   assert.deepEqual(delivered,[[second,event]]);
   assert.deepEqual(warnings,['MATRIX_TIMELINE_GAP']);
+});
+test('普通房间用成员昵称标明微信来源，兼容纯文本展示且不执行消息中的 HTML',async()=>{
+  const room='!plain',bot='@wechat-bridge-1234abcd:matrix.pingxingxian.space';
+  const author='@owner:matrix.pingxingxian.space';
+  const cfg={bot,token:'bot-token',enabled:true};
+  const sent=[];
+  let displayname='小脚丫 <管理员> & 朋友';
+  const matrix=makeMatrixV4(new Map([[room,cfg]]),async(url,opts)=>{
+    const path=decodeURIComponent(new URL(url).pathname);
+    const response=(data,status=200)=>new Response(JSON.stringify(data),{status});
+    if(path.endsWith('/account/whoami'))return response({user_id:bot});
+    if(path.endsWith('/state/m.room.encryption/'))return response({},404);
+    if(path.endsWith('/m.room.member/'+bot))return response({membership:'join'});
+    if(path.endsWith('/m.room.member/'+author))return response({membership:'join',displayname});
+    if(path.endsWith('/send/m.room.message/one')){
+      sent.push(JSON.parse(opts.body)); return response({event_id:'$wx'});
+    }
+    throw Error(path);
+  });
+  const item={id:'one',author,body:'测试 <img src=x>\n第二行'};
+  await matrix.send(room,item);
+  assert.deepEqual(sent[0],{
+    msgtype:'m.text',body:'小脚丫 <管理员> & 朋友 · 来自微信\n测试 <img src=x>\n第二行',
+    format:'org.matrix.custom.html',formatted_body:'<strong>小脚丫 &lt;管理员&gt; &amp; 朋友 · 来自微信</strong><br>测试 &lt;img src=x&gt;<br>第二行',
+    'space.pingxingxian.wechat':{author,body:item.body},
+  });
+  displayname=author;
+  await matrix.send(room,item);
+  assert.match(sent[1].body,/^owner · 来自微信\n/);
+  assert.ok(!sent[1].body.includes(author));
 });

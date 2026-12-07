@@ -140,7 +140,17 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto) {
       const cfg=rooms.get(room);
       const mode=await roomMode(room,cfg);
       if(!mode)throw Error('ROOM_NOT_ALLOWED');
-      const content={msgtype:'m.text',body:'[微信 '+item.author+'] '+item.body,
+      // 展示绑定成员在当前房间的昵称；不公开微信内部标识，也不改变事件发送者。
+      const member=await state(cfg,room,'m.room.member',item.author);
+      if(member.membership!=='join'||rooms.get(room)!==cfg)throw Error('ROOM_NOT_ALLOWED');
+      const profile=typeof member.displayname==='string'&&member.displayname!==item.author
+        ?member.displayname.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'';
+      // 与绑定账号长度上限一致；兼容现有跨端转发的整条文本长度校验。
+      const name=[...profile].slice(0,100).join('')||item.author.slice(1,item.author.indexOf(':'));
+      const label=name+' · 来自微信';
+      const html=text=>text.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+      const content={msgtype:'m.text',body:label+'\n'+item.body,format:'org.matrix.custom.html',
+        formatted_body:'<strong>'+html(label)+'</strong><br>'+html(item.body).replace(/\r\n|[\r\n]/g,'<br>'),
         'space.pingxingxian.wechat':{author:item.author,body:item.body}};
       const payload=mode==='encrypted'?await crypto.encode(cfg,room,content):content;
       // 加密失败直接停止；不将明文发送到加密房间，也不让已关闭的房间继续发送。
