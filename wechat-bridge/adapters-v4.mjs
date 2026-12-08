@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { json, matrixOrigin, tencentOrigin, wechatOrigin, wxClient, wxHeaders } from './bridge.mjs';
 
 export function makeWechatV4(http=fetch) {
@@ -138,9 +137,7 @@ export function makeMatrixV4(rooms,http=fetch,selfService,crypto,logger=()=>{}) 
           if(enabled){
             const mode=await roomMode(room,cfg);
             if(!mode||mode!==(owner.algorithm?'encrypted':'plain'))return 'ROOM_NOT_ALLOWED';
-            // 通知成功后才扩大范围；加密房间的提示也走加密发送。
-            await sendMatrix(room,cfg,mode,'wechat-scope-'+randomUUID(),{msgtype:'m.notice',
-              body:'本房间已允许将新文字消息转发至已绑定成员的微信。不会转发历史消息。'});
+            // 房间范围只保存配置，不向群里发消息；加密能力仍按原规则检查。
             const fresh=await ownerState(token,room,user);
             if(!fresh||fresh.algorithm!==owner.algorithm)return 'ROOM_NOT_ALLOWED';
           }

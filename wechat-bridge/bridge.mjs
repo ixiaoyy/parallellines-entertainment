@@ -39,8 +39,12 @@ export function wxClient({origin,token}, http = fetch) {
   return async (path, payload, ttl) => {
     const result = await json(base+'/ilink/bot/'+path, {method:'POST', headers:wxHeaders(token),
       body:JSON.stringify({...payload, base_info:{channel_version:ver,bot_agent:'PingX-Pilot/0.1.0'}})}, ttl, http);
-    for (const code of [result.ret,result.errcode]) if (code !== undefined && code !== 0)
-      throw Object.assign(Error('微信接口错误 '+code),{code});
+    for (const code of [result.ret,result.errcode]) if (code !== undefined && code !== 0) {
+      // 只有明确点名会话凭证的拒绝才可以清除它，不记录微信返回的原文。
+      const detail=typeof result.errmsg==='string'?result.errmsg:'';
+      const contextRejected=path==='sendmessage'&&/context[ _-]*token|会话凭证/i.test(detail)&&/expired|invalid|过期|无效/i.test(detail);
+      throw Object.assign(Error('微信接口错误 '+code),{code,...(contextRejected?{contextRejected:true}:{})});
+    }
     return result;
   };
 }

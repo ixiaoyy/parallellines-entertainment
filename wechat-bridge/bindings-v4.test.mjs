@@ -312,3 +312,41 @@ test('房主扩大房间转发后可收未绑定成员的新文字，自己的�
   await x.hub.fromMatrix(r,x.mx(d,{},undefined,r,'$off'));
   assert.equal(x.outbound.length,1);
 });
+test('已获得的微信回发凭证重启后继续用，不用用户先发消息',async()=>{
+  const x=setup();
+  await x.enroll('a',r);
+  await x.enroll('b',r);
+  assert.equal(await x.hub.fromWechat('bot2',x.wx(2,'建立会话')),true);
+  assert.equal(x.stored().find(row=>row.wechat.bot==='bot2').contextToken,'ctx2');
+  assert.equal(x.stored().find(row=>row.wechat.bot==='bot1').contextToken,undefined);
+  const restarted=x.reload();
+  assert.equal((await restarted.eligibility('b',r)).needsWechatMessage,undefined);
+  await restarted.fromMatrix(r,x.mx(a,{body:'重启后直接发'},undefined,r,'$after-restart'));
+  assert.equal(x.outbound.length,1);
+  assert.equal(x.outbound[0].recipient,'owner2');
+  assert.equal(x.outbound[0].context,'ctx2');
+});
+
+test('微信明确拒绝旧凭证才清除；一般推送失败保留凭证和绑定',async()=>{
+  const x=setup();
+  await x.enroll('a',r);await x.enroll('b',r);
+  await x.hub.fromWechat('bot2',x.wx(2,'建立会话'));
+  const normalClient=x.wechat.client;
+  x.wechat.client=()=>async()=>{throw Object.assign(Error('prepare failure'),{code:-2});};
+  await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$uncertain'));
+  const refused=await x.hub.eligibility('b',r);
+  assert.equal(refused.wechatDeliveryRejected,true);
+  assert.equal(refused.needsWechatMessage,undefined);
+  assert.equal(x.stored().find(row=>row.wechat.bot==='bot2').contextToken,'ctx2');
+  x.wechat.client=()=>async()=>{throw Object.assign(Error('rejected'),{code:-2,contextRejected:true});};
+  await x.hub.fromMatrix(r,x.mx(a,{},undefined,r,'$expired'));
+  const expired=await x.hub.eligibility('b',r);
+  assert.equal(expired.needsWechatMessage,true);
+  assert.equal(expired.binding.room,r);
+  assert.equal(x.stored().find(row=>row.wechat.bot==='bot2').contextToken,undefined);
+  x.wechat.client=normalClient;
+  await x.hub.fromWechat('bot2',{...x.wx(2,'新会话'),message_id:222,context_token:'fresh-context'});
+  const recovered=x.reload();
+  await recovered.fromMatrix(r,x.mx(a,{},undefined,r,'$recovered'));
+  assert.equal(x.outbound.at(-1).context,'fresh-context');
+});

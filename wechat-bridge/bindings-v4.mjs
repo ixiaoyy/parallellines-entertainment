@@ -19,18 +19,19 @@ const validFilters=filters=>filters&&Object.keys(filters).length===2&&
   new Set(filters.senderIds).size===filters.senderIds.length;
 const selects=(b,user)=>b.receiveMode==='selected'&&b.filters?.senderIds.includes(user);
 const eventId=value=>typeof value==='string'&&value.startsWith('$')&&value.length<=255;
+const validContext=value=>typeof value==='string'&&value.length>0&&value.length<8192;
 const validCred = x => x && [x.owner,x.bot,x.token].every(y => typeof y === 'string' && y.length>0 && y.length<4096);
 export class BindingError extends Error {
   constructor(code){ super(code); this.code=code; }
 }
 const fail = x => { throw new BindingError(x); };
-export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, max=128, repository}) {
+export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, max=128, repository, logger=()=>{}}) {
   const byUser=new Map(), byBot=new Map(), byToken=new Map(), byOwner=new Map(), byRoom=new Map();
   const binding=(user,room)=>byUser.get(user)?.get(room);
   const userBindings=user=>[...byUser.get(user)?.values()??[]];
   const connections=user=>new Set(userBindings(user).map(b=>b.connection));
   const allBindings=()=>[...byUser.values()].flatMap(rooms=>[...rooms.values()]);
-  const newConnection=(user,wechat)=>({user,wechat,rooms:new Map(),lease:randomUUID(),context:null});
+  const newConnection=(user,wechat,context=null)=>({user,wechat,rooms:new Map(),lease:randomUUID(),context,rejected:false,contextDirty:false});
   const occupied=(user,auth)=>{
     const owner=byOwner.get(auth.owner);
     return byBot.has(auth.bot)||byToken.has(auth.token)||!!owner&&owner.user!==user;
@@ -51,10 +52,11 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     // 旧记录每间各存一份授权；新记录让同一账号下的房间引用已验证的单一连接。
     if(row.wechatBot!==undefined){
       connection=byBot.get(row.wechatBot);
-      if(row.wechat!==undefined||!connection||connection.user!==row.user)fail('INVALID_BINDING_STORE');
+      if(row.wechat!==undefined||row.contextToken!==undefined||!connection||connection.user!==row.user)fail('INVALID_BINDING_STORE');
     }else{
-      if(!validCred(row.wechat)||occupied(row.user,row.wechat))fail('INVALID_BINDING_STORE');
-      connection=newConnection(row.user,{...row.wechat,origin:tencentOrigin(row.wechat.origin)});
+      if(!validCred(row.wechat)||occupied(row.user,row.wechat)||
+        (row.contextToken!==undefined&&!validContext(row.contextToken)))fail('INVALID_BINDING_STORE');
+      connection=newConnection(row.user,{...row.wechat,origin:tencentOrigin(row.wechat.origin)},row.contextToken??null);
     }
     const {user,room,since,relayFrom,filters,alias}=row;
     insert({user,room,since,relayFrom,filters,alias,connection,receiveMode:validMode(row.receiveMode)?row.receiveMode:'all',
@@ -95,10 +97,19 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     repository?.save(allBindings().filter(b=>!discard.has(b)).concat(added)
       .map(({user,room,since,relayFrom,receiveMode,syncOwn,filters,alias,connection})=>{
         const auth=connection.wechat;
-        const credential=written.has(connection)?{wechatBot:auth.bot}:{wechat:auth};
+        const credential=written.has(connection)?{wechatBot:auth.bot}:
+          {wechat:auth,...(connection.context?{contextToken:connection.context}:{})};
         written.add(connection);
         return {user,room,since,relayFrom,receiveMode,syncOwn,filters,alias,...credential};
       }));
+  }
+  // 上下文按微信助手存入原有加密文件；写盘失败只影响重启恢复，不拦住本次私聊。
+  function rememberContext(connection,value){
+    connection.rejected=false;
+    if(connection.context===value&&!connection.contextDirty)return;
+    connection.context=value;
+    try{persist();connection.contextDirty=false;}
+    catch{connection.contextDirty=true;logger('WECHAT_CONTEXT_SAVE_FAILED');}
   }
   function has(b){return binding(b.user,b.room)===b;}
   function view(b){return b && {room:b.room,boundAt:b.since,receiveMode:b.receiveMode,syncOwn:b.syncOwn,
@@ -130,6 +141,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     return {allowed,binding:view(current)??null,...connectionOptions(user,current),
       ...(current&&current.connection.rooms.size>1?{roomCode:roomCode(room)}:{}),
       ...(current&&!current.connection.context?{needsWechatMessage:true}:{}),
+      ...(current?.connection.rejected?{wechatDeliveryRejected:true}:{}),
       ...(matrix.roomSettings&&roomId(room)?await matrix.roomSettings(token,room,user):{})};
   }
   async function eligibility(token,room){
@@ -378,7 +390,7 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
     if(opened===null||message.create_time_ms<Math.max(relayFrom(b),opened)||!normal(body))return false;
     if(!await matrix.permitted(b.room,b.user)||!has(b))return false;
     // context_token 只在同一个微信助手会话内复用，不跨账号或跨旧助手。
-    if(typeof parsed.context==='string'&&parsed.context.length>0&&parsed.context.length<8192)connection.context=parsed.context;
+    if(validContext(parsed.context))rememberContext(connection,parsed.context);
     const dispatch=await sendOnce(key(['mx',b.room,parsed.id]),async()=>{
       if(!has(b)||opened!==roomSince(b.room))return false;
       await matrix.send(b.room,{id:parsed.id,body,author:b.user});
@@ -445,10 +457,23 @@ export function makeBindings({matrix, wechat, now=Date.now, newId=randomUUID, ma
         // 发到微信的首行仅标明来源，不附完整 Matrix 房间或用户 ID。
         const {roomName,senderName}=await (names??=matrix.messageNames(room,user));
         if(opened!==roomSince(room)||!has(b)||!authorStillBound()||!b.connection.context||!eligible(b))return false;
-        const c=b.connection;
-        const ok=await wxRespond(wechat.client(c.wechat),c.wechat,{id:key([c.wechat.bot,room,e.event_id]),context:c.context},
-          roomName+'（房间号 '+roomCode(room)+'）· '+senderName+'\n'+body,'pingx-room-v4');
-        if(ok)b.pending.delete(e.event_id);
+        const c=b.connection, context=c.context;
+        let ok;
+        try{
+          ok=await wxRespond(wechat.client(c.wechat),c.wechat,{id:key([c.wechat.bot,room,e.event_id]),context},
+            roomName+'（房间号 '+roomCode(room)+'）· '+senderName+'\n'+body,'pingx-room-v4');
+        }catch(error){
+          if(c.context===context&&byBot.get(c.wechat.bot)===c){
+            if(error.contextRejected)rememberContext(c,null);
+            // 微信的通用准备失败不等于凭证过期，提示恢复动作但不删除原会话。
+            else if(error.code===-2)c.rejected=true;
+          }
+          throw error;
+        }
+        if(ok){
+          if(c.context===context)c.rejected=false;
+          b.pending.delete(e.event_id);
+        }
         return ok;
       });
     }));

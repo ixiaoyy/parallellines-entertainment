@@ -12,7 +12,7 @@ interface PairState { room: string; boundAt: number; receiveMode: ReceiveMode; s
 const DEFAULT_FILTERS: ReceiveFilters = { senderIds: [], skipOtherMentions: false };
 const MAX_SENDERS = 24;
 interface Scan { id: string; qr: string; expires: number }
-interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; wide?: boolean; canReuseWechat?: boolean; needsUnification?: boolean; roomCode?: string; needsWechatMessage?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
+interface Eligibility { allowed: boolean; binding: PairState | null; canConfigure?: boolean; enabled?: boolean; wide?: boolean; canReuseWechat?: boolean; needsUnification?: boolean; roomCode?: string; needsWechatMessage?: boolean; wechatDeliveryRejected?: boolean; encrypted?: boolean; waitingForKeys?: boolean }
 interface Progress { status: "wait" | "scanned" | "verify" | "confirmed"; binding?: PairState }
 
 function call<T>(client: MatrixClient, method: Method, path: string, body: Record<string, unknown> | undefined, signal?: AbortSignal, query?: Record<string, string>): Promise<T> {
@@ -175,7 +175,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         try {
             const result = await call<Eligibility>(client, Method.Post, "/room-forward", { room: roomId, enabled });
             setEligibility(result);
-            setNotice(enabled ? "已开启，并在房间里发出了提示。" : "已恢复仅转发已绑定成员的消息。");
+            setNotice(enabled ? "已开启房间新消息转发。每个人的接收设置不变。" : "已恢复仅转发已绑定成员的消息。");
         } catch { setNotice("未能更新房间转发范围，请稍后重试。"); }
         finally { setBusy(false); }
     };
@@ -315,7 +315,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
             {inDialog && eligibility.canConfigure && eligibility.enabled && (
                 <div className="mx_TavernWechatBinding_route">
                     <strong>房间消息转发</strong>
-                    <p>{eligibility.wide ? "已允许转发房间成员的新文字。" : "当前只转发已绑定成员的消息。开启后会在房间提示，其他成员不用扫码。"}</p>
+                    <p>{eligibility.wide ? "已允许转发房间成员的新文字。" : "当前只转发已绑定成员的消息。开启后，其他成员不用扫码；接收人仍各自设置。"}</p>
                     <button type="button" disabled={busy} onClick={() => void toggleRoomForward(!eligibility.wide)}>
                         {eligibility.wide ? "恢复仅转发已绑定成员" : "转发房间新消息"}
                     </button>
@@ -331,6 +331,9 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 {eligibility.allowed && eligibility.needsWechatMessage && <p>{eligibility.roomCode
                     ? "请先按下方格式从微信发一条消息，让助手能给你回消息。"
                     : "请先在微信助手里发一条消息，让它能给你回消息。"}</p>}
+                {eligibility.allowed && eligibility.wechatDeliveryRejected && <p>
+                    微信未接受推送。请先在微信助手发一条新消息，再试收件。
+                </p>}
                 <div className="mx_TavernWechatBinding_route">
                     <strong>从微信发到本房间</strong>
                     <p>例如：<code>{eligibility.binding.alias || client.getRoom(roomId)?.name || "房间名"} 今晚见</code></p>

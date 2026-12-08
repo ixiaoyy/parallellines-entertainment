@@ -55,7 +55,7 @@ try{
   const crypto=makeMatrixCrypto({stateDir:join(dirname(path),'matrix-crypto'),sdk});
   const logger=marker=>console.warn(marker);
   const matrix=makeMatrixV4(rooms,fetch,setup,crypto,logger),wechat=makeWechatV4();
-  const hub=makeBindings({matrix,wechat,repository:bindingVault(join(dirname(path),'bindings.enc.json'),key)});
+  const hub=makeBindings({matrix,wechat,logger,repository:bindingVault(join(dirname(path),'bindings.enc.json'),key)});
   const qrcode=createRequire(import.meta.url)('qrcode');
   const srv=createBindingApi(hub,{prefix:'/_pingx/wechat/v1',allowedOrigin:'https://tavern.pingxingxian.space',
     renderQR:text=>qrcode.toDataURL(text,{type:'image/png',width:288,margin:3})});
