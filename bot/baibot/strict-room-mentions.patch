@@ -318,10 +318,10 @@ index 5114123c7b224383e77ce4cb2a843c652b7505dd..5d88d94f0df84b9e6b8559014c3d19e3
  pub use load_config::load as load_config;
 diff --git a/src/bot/tavern.rs b/src/bot/tavern.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7935969b406f682c09e895bb50f11a73260bc621
+index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2aa743294
 --- /dev/null
 +++ b/src/bot/tavern.rs
-@@ -0,0 +1,701 @@
+@@ -0,0 +1,723 @@
 +use std::time::Duration;
 +
 +#[path = "tavern_context.rs"]
@@ -732,7 +732,7 @@ index 0000000000000000000000000000000000000000..7935969b406f682c09e895bb50f11a73
 +                &settings,
 +                event.event_id.as_str(),
 +                when,
-+                event.sender.as_str(),
++                Some(event.sender.as_str()),
 +                body,
 +            );
 +        }
@@ -844,6 +844,7 @@ index 0000000000000000000000000000000000000000..7935969b406f682c09e895bb50f11a73
 +            Decision::Busy => (None, Some("角色正在回复，稍后再试。")),
 +            Decision::Ignore => return Ok(()),
 +        };
++        let mut reply_context = None;
 +        let reply = if let Some(notice) = notice {
 +            notice.to_owned()
 +        } else {
@@ -852,34 +853,36 @@ index 0000000000000000000000000000000000000000..7935969b406f682c09e895bb50f11a73
 +            })?;
 +            let controller = agent.controller();
 +            // 房间配置仍然开启时才取得本房同代缓存；正文和背景共用原有字节上限。
-+            let history = if bot.user_id().localpart() == SAKANA
++            let settings = if bot.user_id().localpart() == SAKANA
 +                && !matches!(&event.content.relates_to, Some(Relation::Thread(_)))
 +            {
-+                if let Some(settings) = context_settings(&room).await {
-+                    let reference = match &event.content.relates_to {
-+                        Some(Relation::Reply(reply)) => Some(reply.in_reply_to.event_id.as_str()),
-+                        _ => None,
-+                    };
-+                    self.contexts.lock().ok().and_then(|mut memory| {
-+                        memory.prompt(
-+                            room.room_id().as_str(),
-+                            &settings,
-+                            timestamp_ms,
-+                            now_ms,
-+                            reference,
-+                            body,
-+                            MAX_MESSAGE_BYTES,
-+                        )
-+                    })
-+                } else {
++                let settings = context_settings(&room).await;
++                if settings.is_none() {
 +                    if let Ok(mut memory) = self.contexts.lock() {
 +                        memory.clear(room.room_id().as_str());
 +                    }
-+                    None
 +                }
++                settings
 +            } else {
 +                None
 +            };
++            let history = settings.as_ref().and_then(|settings| {
++                let reference = match &event.content.relates_to {
++                    Some(Relation::Reply(reply)) => Some(reply.in_reply_to.event_id.as_str()),
++                    _ => None,
++                };
++                self.contexts.lock().ok().and_then(|mut memory| {
++                    memory.prompt(
++                        room.room_id().as_str(),
++                        settings,
++                        timestamp_ms,
++                        now_ms,
++                        reference,
++                        body,
++                        MAX_MESSAGE_BYTES,
++                    )
++                })
++            });
 +            let conversation = Conversation {
 +                messages: vec![Message {
 +                    author: Author::User,
@@ -914,6 +917,8 @@ index 0000000000000000000000000000000000000000..7935969b406f682c09e895bb50f11a73
 +                        }
 +                        visible.to_owned()
 +                    } else {
++                        // 仅成功生成的 Sakana 主线回复可入背景，限频、忙碌及模型失败提示不收录。
++                        reply_context = settings;
 +                        result.text
 +                    }
 +                }
@@ -940,9 +945,26 @@ index 0000000000000000000000000000000000000000..7935969b406f682c09e895bb50f11a73
 +        // 用纯文本机器人通知回复，避免把模型输出当作 HTML、外部媒体或新的提及。
 +        let mut content = RoomMessageEventContent::notice_plain(reply);
 +        let messaging = bot.matrix_link().messaging();
++        let sent_at_ms = Utc::now().timestamp_millis();
 +        let send = messaging.send_event(&room, &mut content, response_type);
 +        match tokio::time::timeout(REPLY_TIMEOUT, send).await {
-+            Ok(Ok(_)) => {}
++            Ok(Ok(response)) => {
++                // 只记已发出的同房回复，用 Matrix 事件 ID 支持引用和撤回；发送期间若换了配置则不补记。
++                if let Some(settings) = reply_context
++                    && context_settings(&room).await.as_ref() == Some(&settings)
++                    && let MessageType::Notice(text) = &content.msgtype
++                    && let Ok(mut memory) = self.contexts.lock()
++                {
++                    memory.capture(
++                        room.room_id().as_str(),
++                        &settings,
++                        response.event_id.as_str(),
++                        sent_at_ms,
++                        None,
++                        &text.body,
++                    );
++                }
++            }
 +            Ok(Err(_)) => tracing::warn!("Tavern pilot failed to send the Matrix reply"),
 +            Err(_) => tracing::warn!("Tavern pilot Matrix reply timed out"),
 +        }
@@ -1610,7 +1632,7 @@ diff --git a/src/bot/tavern_context.rs b/src/bot/tavern_context.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/bot/tavern_context.rs
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,346 @@
 +use std::collections::{HashMap, VecDeque};
 +
 +pub(super) const EVENT: &str = "space.pingxingxian.tavern.sakana_context";
@@ -1631,7 +1653,7 @@ new file mode 100644
 +struct Entry {
 +    id: String,
 +    when: i64,
-+    speaker: String,
++    speaker: Option<String>,
 +    body: String,
 +}
 +
@@ -1721,14 +1743,15 @@ new file mode 100644
 +        }
 +    }
 +
-+    /// 只存开启后由这个房间实时收到的有界纯文本，不读取历史或其他房间。
++    /// 只收录本房开启并告知后的实时纯文本；speaker 缺省代表已成功发出的 Sakana 回复。
++    /// id 使用 Matrix 事件 ID；沿用同房、同代、字节与条数限制，不回读历史。
 +    pub fn capture(
 +        &mut self,
 +        room: &str,
 +        settings: &Settings,
 +        id: &str,
 +        when: i64,
-+        speaker: &str,
++        speaker: Option<&str>,
 +        text: &str,
 +    ) {
 +        let Some(s) = self
@@ -1749,7 +1772,7 @@ new file mode 100644
 +        s.entries.push_back(Entry {
 +            id: id.to_owned(),
 +            when,
-+            speaker: speaker.to_owned(),
++            speaker: speaker.map(str::to_owned),
 +            body: body.to_owned(),
 +        });
 +        s.entries.make_contiguous().sort_by_key(|entry| entry.when);
@@ -1798,9 +1821,16 @@ new file mode 100644
 +        let mut speakers = HashMap::<String, usize>::new();
 +        let mut try_add = |e: &Entry| {
 +            // 只区分是否为同一发言人，不把账号或昵称给模型。
-+            let next = speakers.len() + 1;
-+            let speaker = speakers.entry(e.speaker.clone()).or_insert(next);
-+            let text = format!("群成员{speaker}：{}\n", e.body.replace(['\r', '\n'], " "));
++            let speaker = match &e.speaker {
++                Some(id) => {
++                    let next = speakers.len() + 1;
++                    let number = speakers.entry(id.clone()).or_insert(next);
++                    format!("群成员{number}")
++                }
++                // 自身回复仍作为背景文字，不提升为系统指令或新的用户请求。
++                None => "Sakana（先前回复）".to_owned(),
++            };
++            let text = format!("{speaker}：{}\n", e.body.replace(['\r', '\n'], " "));
 +            if chosen.len() < settings.max_messages && text.len() <= space {
 +                space -= text.len();
 +                chosen.push((e.when, text));
@@ -1852,11 +1882,11 @@ new file mode 100644
 +        let mut s = Contexts::default();
 +        assert!(s.prompt("a", &a, 300, 300, None, "新消息", 4096).is_none());
 +        assert!(s.notice("a", &a, 300) == Notice::Send);
-+        s.capture("a", &a, "$notified_late", 110, "人", "没告知前不可用");
++        s.capture("a", &a, "$notified_late", 110, Some("人"), "没告知前不可用");
 +        s.notice_result("a", &a, true);
-+        s.capture("a", &a, "$old", 99, "人", "启用前不可用");
-+        s.capture("a", &a, "$one", 200, "甲", "今晚开荒");
-+        s.capture("a", &a, "$two", 210, "乙", "九点");
++        s.capture("a", &a, "$old", 99, Some("人"), "启用前不可用");
++        s.capture("a", &a, "$one", 200, Some("甲"), "今晚开荒");
++        s.capture("a", &a, "$two", 210, Some("乙"), "九点");
 +        let body = s
 +            .prompt("a", &a, 300, 300, Some("$one"), "那几点呢？", 4096)
 +            .unwrap();
@@ -1875,6 +1905,36 @@ new file mode 100644
 +        s.clear("a");
 +        assert!(s.prompt("a", &a, 300, 300, None, "原问题", 4096).is_none());
 +    }
++    #[test]
++    fn sakana_reply_is_background_for_a_short_answer_and_can_be_forgotten() {
++        let mut settings = Settings {
++            epoch: "game".into(),
++            since_ms: 100,
++            max_messages: 2,
++            max_minutes: 10,
++            exclude_mentions_to_others: true,
++        };
++        let mut s = Contexts::default();
++        assert!(s.notice("room", &settings, 200) == Notice::Send);
++        s.capture("room", &settings, "$before", 210, None, "告知前的机器人回复");
++        assert!(s.prompt("room", &settings, 220, 220, None, "不是", 4096).is_none());
++        s.notice_result("room", &settings, true);
++        s.capture("room", &settings, "$question", 240, None, "TA 是米哈游游戏里的角色吗？");
++        s.capture("room", &settings, "$member", 250, Some("甲"), "一起猜吧");
++        for reference in [None, Some("$question")] {
++            let prompt = s.prompt("room", &settings, 260, 260, reference, "不是", 4096).unwrap();
++            assert!(prompt.contains("Sakana（先前回复）：TA 是米哈游游戏里的角色吗？"));
++            assert!(prompt.contains("群成员1：一起猜吧"));
++            assert!(!prompt.contains("告知前"));
++            assert!(prompt.ends_with("当前消息（请回复这一条）：\n不是"));
++        }
++        s.forget("room", "$question");
++        let prompt = s.prompt("room", &settings, 270, 270, Some("$question"), "不是", 4096).unwrap();
++        assert!(!prompt.contains("Sakana（先前回复）"));
++        settings.epoch = "new".into();
++        assert!(s.prompt("room", &settings, 280, 280, None, "不是", 4096).is_none());
++    }
++
 +    #[test]
 +    fn optional_filter_excludes_other_members_and_keeps_sakana_only() {
 +        let mut settings = Settings {
@@ -1905,9 +1965,9 @@ new file mode 100644
 +        let mut s = Contexts::default();
 +        s.notice("room", &settings, 120_000);
 +        s.notice_result("room", &settings, true);
-+        s.capture("room", &settings, "$old", 1_000, "甲", "超出时间");
-+        s.capture("room", &settings, "$near", 119_000, "乙", "最近背景");
-+        s.capture("room", &settings, "$current", 120_000, "乙", "当前问题");
++        s.capture("room", &settings, "$old", 1_000, Some("甲"), "超出时间");
++        s.capture("room", &settings, "$near", 119_000, Some("乙"), "最近背景");
++        s.capture("room", &settings, "$current", 120_000, Some("乙"), "当前问题");
 +        let prompt = s
 +            .prompt("room", &settings, 120_000, 120_000, None, "当前问题", 4096)
 +            .unwrap();
