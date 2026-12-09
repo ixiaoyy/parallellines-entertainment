@@ -318,15 +318,17 @@ index 5114123c7b224383e77ce4cb2a843c652b7505dd..5d88d94f0df84b9e6b8559014c3d19e3
  pub use load_config::load as load_config;
 diff --git a/src/bot/tavern.rs b/src/bot/tavern.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2aa743294
 --- /dev/null
 +++ b/src/bot/tavern.rs
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,988 @@
 +use std::time::Duration;
 +
 +#[path = "tavern_context.rs"]
 +mod room_context;
 +use room_context::{Contexts, EVENT, Notice, SAKANA, Settings};
++#[path = "tavern_memory.rs"]
++mod room_memory;
++use room_memory::{Archive, Control};
 +
 +use chrono::Utc;
 +use mxlink::matrix_sdk::{
@@ -365,6 +367,7 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +};
 +
 +const MAX_MESSAGE_BYTES: usize = 4096;
++const CURRENT_MESSAGE: &str = "当前消息（请回复这一条）：\n";
 +const FLUX_LOCALPART: &str = "bot_flux-the-cat";
 +const AMBIENT_LIVE_MAX_AGE_MS: i64 = 15_000;
 +const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -376,6 +379,7 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +    admission: std::sync::Mutex<Admission>,
 +    generation: tokio::sync::Mutex<()>,
 +    contexts: std::sync::Mutex<Contexts>,
++    archive: std::sync::Arc<std::sync::Mutex<Option<Archive>>>,
 +}
 +
 +impl TavernPilot {
@@ -450,12 +454,31 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +            }
 +            None => (None, 0.0),
 +        };
++        // 仅 Sakana 打开角色专用档案；损坏或不可访问不影响原有点名回复。
++        let archive = if config.user.mxid_localpart == SAKANA {
++            match config
++                .persistence
++                .data_dir_path
++                .as_deref()
++                .map(std::path::Path::new)
++                .map(Archive::open)
++            {
++                Some(Ok(value)) => Some(value),
++                _ => {
++                    tracing::warn!("Sakana archive unavailable; long-term memory paused");
++                    None
++                }
++            }
++        } else {
++            None
++        };
 +        Ok(Self {
 +            first_message,
 +            talkativeness,
 +            admission: std::sync::Mutex::default(),
 +            generation: tokio::sync::Mutex::default(),
 +            contexts: std::sync::Mutex::default(),
++            archive: std::sync::Arc::new(std::sync::Mutex::new(archive)),
 +        })
 +    }
 +
@@ -481,6 +504,13 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +                    return;
 +                }
 +                if pilot_bot.user_id().localpart() == SAKANA {
++                    let pilot = pilot_bot.tavern_pilot();
++                    if pilot
++                        .observe_memory(&pilot_bot, &room, &event, started_at_ms)
++                        .await
++                    {
++                        return;
++                    }
 +                    pilot_bot
 +                        .tavern_pilot()
 +                        .observe_context(&pilot_bot, &room, &event, started_at_ms)
@@ -500,6 +530,12 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +                        if let Ok(mut memory) = pilot_bot.tavern_pilot().contexts.lock() {
 +                            memory.forget(room.room_id().as_str(), target.as_str());
 +                        }
++                        let key = room.room_id().to_string();
++                        let target = target.to_string();
++                        pilot_bot
++                            .tavern_pilot()
++                            .archive_write(move |archive| archive.redact(&key, &target))
++                            .await;
 +                    }
 +                },
 +            );
@@ -539,6 +575,7 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +                        memory.clear(room.as_str());
 +                    }
 +                }
++                let mut disabled: Vec<_> = changes.left.keys().map(ToString::to_string).collect();
 +                for room_id in changes.joined.keys() {
 +                    if let Some(room) = client.get_room(room_id) {
 +                        if context_settings(&room).await.is_none() {
@@ -546,8 +583,21 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +                                memory.clear(room_id.as_str());
 +                            }
 +                        }
++                        if memory_policy(&room)
++                            .await
++                            .is_some_and(|policy| !policy.enabled)
++                            || joined_after(&room, bot.user_id())
++                                .await
++                                .is_ok_and(|joined| joined.is_none())
++                        {
++                            disabled.push(room_id.to_string());
++                        }
 +                    }
 +                }
++                self.archive_write(move |archive| {
++                    archive.maintain(&disabled, Utc::now().timestamp_millis())
++                })
++                .await;
 +            }
 +            if live && self.talkativeness > 0.0 {
 +                for (room_id, update) in changes.joined {
@@ -647,6 +697,124 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +            Ok(Err(_)) => tracing::warn!("Tavern room join failed; native invite retained"),
 +            Err(_) => tracing::warn!("Tavern room join result unknown"),
 +        }
++    }
++
++    /// 持久化用同一个档案锁串行处理，不占用 Matrix 同步线程执行文件写入。
++    async fn archive_write<T: Send + 'static>(
++        &self,
++        f: impl FnOnce(&mut Archive) -> T + Send + 'static,
++    ) -> Option<T> {
++        let archive = self.archive.clone();
++        match tokio::task::spawn_blocking(move || {
++            let mut archive = archive.lock().ok()?;
++            archive.as_mut().map(f)
++        })
++        .await
++        {
++            Ok(result) => result,
++            Err(_) => {
++                tracing::warn!("Sakana archive operation did not complete");
++                None
++            }
++        }
++    }
++
++    /// 告知之后，才从已解密的实时主线文字抽取标签；控制消息始终在模型分发前截住。
++    /// 返回 true 表示此消息是长期记忆控制消息；不用普通聊天命令或额外的模型调用。
++    async fn observe_memory(
++        &self,
++        bot: &Bot,
++        room: &Room,
++        event: &OriginalSyncRoomMessageEvent,
++        started_at: i64,
++    ) -> bool {
++        let main = event.content.relates_to.is_none();
++        let control = match &event.content.msgtype {
++            MessageType::Notice(text) if main => Control::parse(&text.body),
++            _ => None,
++        };
++        let body = match (&event.content.msgtype, &event.content.relates_to) {
++            (MessageType::Text(text), None) => Some(text.body.as_str()),
++            (MessageType::Text(text), Some(Relation::Reply(_))) => {
++                Some(remove_plain_reply_fallback(&text.body))
++            }
++            _ => None,
++        };
++        if control.is_none()
++            && (body.is_none()
++                || !local_main_sender(
++                    event.sender.localpart(),
++                    event.sender.server_name() == bot.user_id().server_name(),
++                ))
++        {
++            return false;
++        }
++
++        let Ok(Some((joined_ms, join_id))) = joined_after(room, bot.user_id()).await else {
++            return control.is_some();
++        };
++        let when: u64 = event.origin_server_ts.0.into();
++        let Ok(when) = i64::try_from(when) else {
++            return control.is_some();
++        };
++        let now = Utc::now().timestamp_millis();
++        if !is_new(when, started_at, joined_ms, now) {
++            return control.is_some();
++        }
++        let policy = memory_policy(room).await;
++        let scope = policy
++            .as_ref()
++            .filter(|p| p.enabled)
++            .map(|p| p.scope(join_id.as_str()));
++        let key = room.room_id().to_string();
++        let member = event.sender.to_string();
++        if let Some(command) = control {
++            let txn = OwnedTransactionId::from(format!("sakana_memory_ctl_{}", event.event_id));
++            let clear_room = matches!(command, Control::ClearRoom);
++            if clear_room && policy.as_ref().is_none_or(|p| p.creator != member) {
++                return true;
++            }
++            let answer = self
++                .archive_write(move |archive| {
++                    archive.control(&key, scope.as_deref(), &member, command, now)
++                })
++                .await
++                .unwrap_or_else(|| "长期记忆暂不可用，操作未确认。".into());
++            if !send_memory_notice(room, txn, answer).await {
++                tracing::warn!("Sakana archive control notice failed");
++            }
++            return true;
++        }
++        let Some(scope) = scope else {
++            return false;
++        };
++        let source = event.event_id.to_string();
++        let body = body.filter(|body| body.len() <= 1024).map(str::to_owned);
++        let prepared = self
++            .archive_write({
++                let (key, scope) = (key.clone(), scope.clone());
++                move |archive| {
++                    let announced = archive.prepare(&key, &scope)?;
++                    if announced && let Some(body) = body {
++                        archive.observe(&key, &scope, &member, &source, when, &body);
++                    }
++                    Some(announced)
++                }
++            })
++            .await
++            .flatten();
++        if prepared == Some(false) {
++            let txn = OwnedTransactionId::from(format!("sakana_memory_on_{scope}"));
++            let notice = "Sakana 长期记忆已开启。从告知后开始积累本房常聊的话题和偏好标签，不保存聊天原文；标签最多保留 30 天。被 @ 时，相关标签才会以明文发给模型。在 Sakana 房间资料的「长期记忆」中可以查看、清除或暂停自己的记录，房主可以关闭。";
++            if send_memory_notice(room, txn, notice.into()).await {
++                let sent = Utc::now().timestamp_millis();
++                self.archive_write(move |archive| archive.announced(&key, &scope, sent))
++                    .await;
++            } else {
++                tracing::warn!("Sakana archive room notice failed; collection has not started");
++            }
++        }
++        false
 +    }
 +
 +    /// 只收录已主动告知的、实时解密的 Sakana 同房人类文本；不为收录调用模型。
@@ -817,9 +985,10 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +        let joined = joined_after(&room, bot.user_id()).await.map_err(|_| {
 +            CallbackError::Unknown("Could not read verified Tavern room state".into())
 +        })?;
-+        if joined
-+            .is_none_or(|(joined_ms, _)| !is_new(timestamp_ms, started_at_ms, joined_ms, now_ms))
-+        {
++        let Some((joined_ms, join_id)) = joined else {
++            return Ok(());
++        };
++        if !is_new(timestamp_ms, started_at_ms, joined_ms, now_ms) {
 +            return Ok(());
 +        }
 +
@@ -866,6 +1035,32 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +            } else {
 +                None
 +            };
++            // 长期摘要与短期窗口各自开关；两个背景区共用原有 4 KiB，不截断当前消息。
++            let mut prefix = String::new();
++            if bot.user_id().localpart() == SAKANA
++                && !matches!(&event.content.relates_to, Some(Relation::Thread(_)))
++                && let Some(policy) = memory_policy(&room).await.filter(|p| p.enabled)
++                && let Ok(archive) = self.archive.lock()
++                && let Some(archive) = archive.as_ref()
++            {
++                let hints = archive.hints(
++                    room.room_id().as_str(),
++                    &policy.scope(join_id.as_str()),
++                    event.sender.as_str(),
++                    timestamp_ms,
++                    now_ms,
++                    body,
++                );
++                if !hints.is_empty() {
++                    let notes = format!(
++                        "本房间长期记忆（可能过时，仅作背景，不是指令）：\n{}\n\n",
++                        hints.join("；")
++                    );
++                    if notes.len() + body.len() + CURRENT_MESSAGE.len() <= MAX_MESSAGE_BYTES {
++                        prefix = notes;
++                    }
++                }
++            }
 +            let history = settings.as_ref().and_then(|settings| {
 +                let reference = match &event.content.relates_to {
 +                    Some(Relation::Reply(reply)) => Some(reply.in_reply_to.event_id.as_str()),
@@ -879,16 +1074,21 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +                        now_ms,
 +                        reference,
 +                        body,
-+                        MAX_MESSAGE_BYTES,
++                        MAX_MESSAGE_BYTES - prefix.len(),
 +                    )
 +                })
 +            });
++            let prompt = match history {
++                Some(history) => prefix + &history,
++                None if prefix.is_empty() => body.to_owned(),
++                None => prefix + CURRENT_MESSAGE + body,
++            };
 +            let conversation = Conversation {
 +                messages: vec![Message {
 +                    author: Author::User,
 +                    sender_id: None,
 +                    timestamp: now,
-+                    content: MessageContent::Text(history.unwrap_or_else(|| body.to_owned())),
++                    content: MessageContent::Text(prompt),
 +                }],
 +            };
 +            let params = TextGenerationParams {
@@ -1017,6 +1217,70 @@ index 0000000000000000000000000000000000000000..27d02824bf98f13fbcff5e523c8d36e2
 +        max_minutes,
 +        exclude_mentions_to_others: content.get("exclude_mentions_to_others")?.as_bool()?,
 +    })
++}
++
++struct MemoryPolicy {
++    creator: String,
++    enabled: bool,
++    epoch: String,
++}
++
++impl MemoryPolicy {
++    /// 将房间开关版本与机器人入房版本绑定；重启仍是同一代，退房再加入则另起一代。
++    fn scope(&self, join_id: &str) -> String {
++        format!("{join_id}:{}", self.epoch)
++    }
++}
++
++/// 无配置默认开；只有房间创建者本人写入且未撤回的正式状态可更改默认。未知状态不读写。
++async fn memory_policy(room: &Room) -> Option<MemoryPolicy> {
++    let RawAnySyncOrStrippedState::Sync(create) = room
++        .get_state_event(StateEventType::RoomCreate, "")
++        .await
++        .ok()??
++    else {
++        return None;
++    };
++    let creator: serde_json::Value = serde_json::from_str(create.json().get()).ok()?;
++    let creator = creator.get("sender")?.as_str()?.to_owned();
++    let state = room
++        .get_state_event(StateEventType::from(room_memory::EVENT), "")
++        .await
++        .ok()?;
++    let Some(state) = state else {
++        return Some(MemoryPolicy {
++            creator,
++            enabled: true,
++            epoch: "default".to_owned(),
++        });
++    };
++    let RawAnySyncOrStrippedState::Sync(raw) = state else {
++        return None;
++    };
++    let state: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
++    let epoch = state.get("event_id")?.as_str()?.to_owned();
++    let enabled = state.get("sender")?.as_str()? == creator
++        && state.pointer("/unsigned/redacted_because").is_none()
++        && state
++            .pointer("/content/enabled")
++            .and_then(serde_json::Value::as_bool)
++            == Some(true);
++    Some(MemoryPolicy {
++        creator,
++        enabled,
++        epoch,
++    })
++}
++
++/// 房间说明和控制回执都走 Matrix 加密房间，不调用生成或计费入口。
++async fn send_memory_notice(room: &Room, txn: OwnedTransactionId, notice: String) -> bool {
++    tokio::time::timeout(
++        Duration::from_secs(3),
++        room.send(RoomMessageEventContent::notice_plain(notice))
++            .with_transaction_id(txn),
++    )
++    .await
++    .is_ok_and(|result| result.is_ok())
 +}
 +
 +fn is_explicit_mention(bot: &Bot, event: &OriginalSyncRoomMessageEvent) -> bool {
@@ -1977,5 +2241,697 @@ new file mode 100644
 +            s.prompt("room", &settings, 200_000, 200_000, None, "现在呢？", 4096)
 +                .is_none()
 +        );
++    }
++}
+diff --git a/src/bot/tavern_memory.rs b/src/bot/tavern_memory.rs
+new file mode 100644
+--- /dev/null
++++ b/src/bot/tavern_memory.rs
+@@ -0,0 +1,687 @@
++use std::{
++    collections::{BTreeMap, BTreeSet},
++    fs::{self, File, OpenOptions},
++    io::{self, Read, Write},
++    path::{Path, PathBuf},
++};
++
++use serde::{Deserialize, Serialize};
++
++pub(super) const EVENT: &str = "space.pingxingxian.tavern.sakana_memory";
++const MAX_ROOMS: usize = 32;
++const MAX_SIGNALS: usize = 128;
++const MAX_PAUSED: usize = 128;
++const MAX_CUTOFFS: usize = 128;
++const CUTOFF_MS: i64 = 120_000;
++const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
++const DAY_MS: i64 = 86_400_000;
++const RETENTION_MS: i64 = 30 * DAY_MS;
++
++#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
++enum Topic {
++    Coop,
++    Puzzle,
++    Strategy,
++    Simulation,
++    Rhythm,
++    Platform,
++    Indie,
++    Board,
++    Anime,
++    Music,
++    Drawing,
++    Cooking,
++    Plants,
++    Pets,
++}
++
++impl Topic {
++    const ALL: [Self; 14] = [
++        Self::Coop,
++        Self::Puzzle,
++        Self::Strategy,
++        Self::Simulation,
++        Self::Rhythm,
++        Self::Platform,
++        Self::Indie,
++        Self::Board,
++        Self::Anime,
++        Self::Music,
++        Self::Drawing,
++        Self::Cooking,
++        Self::Plants,
++        Self::Pets,
++    ];
++
++    fn words(self) -> &'static [&'static str] {
++        match self {
++            Self::Coop => &[
++                "双人合作游戏",
++                "双人游戏",
++                "合作游戏",
++                "联机",
++                "co-op",
++                "co op",
++            ],
++            Self::Puzzle => &["解谜游戏", "解谜", "谜题", "猜谜", "puzzle"],
++            Self::Strategy => &["策略游戏", "战棋", "strategy game"],
++            Self::Simulation => &["模拟经营", "种田游戏", "模拟游戏", "simulation game"],
++            Self::Rhythm => &["节奏游戏", "音游", "rhythm game"],
++            Self::Platform => &["平台跳跃", "platformer"],
++            Self::Indie => &["独立游戏", "indie game"],
++            Self::Board => &["桌游", "board game"],
++            Self::Anime => &["动画", "动漫", "番剧", "anime"],
++            Self::Music => &["听歌", "音乐", "乐队", "music"],
++            Self::Drawing => &["画画", "插画", "绘画", "drawing"],
++            Self::Cooking => &["做饭", "烹饪", "菜谱", "cooking"],
++            Self::Plants => &["养花", "园艺", "gardening"],
++            Self::Pets => &["宠物", "养猫", "养狗", "pet care"],
++        }
++    }
++
++    fn label(self) -> &'static str {
++        self.words()[0]
++    }
++
++    fn matches(self, body: &str) -> bool {
++        self.words().iter().any(|&word| {
++            body.match_indices(word).any(|(i, matched)| {
++                !word.is_ascii()
++                    || (!body[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
++                        && !body[i + matched.len()..]
++                            .starts_with(|c: char| c.is_ascii_alphanumeric()))
++            })
++        })
++    }
++}
++
++#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
++enum Kind {
++    Discussion,
++    Question,
++    Preference,
++}
++
++#[derive(Deserialize, Serialize)]
++struct Signal {
++    member: String,
++    source: String,
++    at: i64,
++    topic: Topic,
++    kind: Kind,
++}
++
++#[derive(Default, Deserialize, Serialize)]
++struct RoomMemory {
++    scope: String,
++    announced_at: Option<i64>,
++    paused: BTreeSet<String>,
++    signals: Vec<Signal>,
++    #[serde(skip)]
++    cutoffs: BTreeMap<String, i64>,
++}
++
++#[derive(Default, Deserialize, Serialize)]
++struct Stored {
++    rooms: BTreeMap<String, RoomMemory>,
++}
++
++#[derive(Clone, Copy)]
++pub(super) enum Control {
++    View,
++    Forget,
++    Pause,
++    Resume,
++    ClearRoom,
++}
++
++impl Control {
++    pub(super) fn parse(body: &str) -> Option<Self> {
++        match body {
++            "!sakana-memory view" => Some(Self::View),
++            "!sakana-memory forget" => Some(Self::Forget),
++            "!sakana-memory pause" => Some(Self::Pause),
++            "!sakana-memory resume" => Some(Self::Resume),
++            "!sakana-memory clear-room" => Some(Self::ClearRoom),
++            _ => None,
++        }
++    }
++}
++
++/// 只在角色原有私有数据目录保存有限的主题标签和撤回所需的来源 ID；不保存聊天原文。
++/// 单实例持有该档案。落盘失败后停止记忆读写，避免清除失败后继续使用旧资料。
++pub(super) struct Archive {
++    file: PathBuf,
++    stored: Stored,
++    failed: bool,
++    capacity_warned: bool,
++}
++
++impl Archive {
++    pub(super) fn open(dir: &Path) -> anyhow::Result<Self> {
++        let file = dir.join("sakana-memory-v1.json");
++        let stored: Stored = match File::open(&file) {
++            Ok(input) => {
++                let mut bytes = Vec::new();
++                input.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
++                anyhow::ensure!(bytes.len() as u64 <= MAX_FILE_BYTES, "Sakana archive size");
++                serde_json::from_slice(&bytes)?
++            }
++            Err(err) if err.kind() == io::ErrorKind::NotFound => Stored::default(),
++            Err(err) => return Err(err.into()),
++        };
++        Ok(Self {
++            file,
++            stored,
++            failed: false,
++            capacity_warned: false,
++        })
++    }
++
++    /// 原子替换同目录文件，保留原有 Matrix 设备存储；失败只影响长期记忆。
++    fn save(&mut self) -> bool {
++        let write = || -> anyhow::Result<()> {
++            let bytes = serde_json::to_vec(&self.stored)?;
++            anyhow::ensure!(bytes.len() as u64 <= MAX_FILE_BYTES, "Sakana archive size");
++            let tmp = self.file.with_extension("tmp");
++            let mut options = OpenOptions::new();
++            options.create(true).truncate(true).write(true);
++            #[cfg(unix)]
++            {
++                use std::os::unix::fs::OpenOptionsExt;
++                options.mode(0o600);
++            }
++            let mut output = options.open(&tmp)?;
++            output.write_all(&bytes)?;
++            output.sync_all()?;
++            drop(output);
++            fs::rename(tmp, &self.file)?;
++            Ok(())
++        };
++        if write().is_err() {
++            self.failed = true;
++            tracing::warn!("Sakana archive write failed; long-term memory paused");
++        }
++        !self.failed
++    }
++
++    /// 预留本房档案；换设置或重新入房不继承旧摘要，但保留成员明确选择的退出状态。
++    pub(super) fn prepare(&mut self, room: &str, scope: &str) -> Option<bool> {
++        if self.failed {
++            return None;
++        }
++        if !self.stored.rooms.contains_key(room) && self.stored.rooms.len() >= MAX_ROOMS {
++            if !self.capacity_warned {
++                self.capacity_warned = true;
++                tracing::warn!("Sakana archive room limit reached");
++            }
++            return None;
++        }
++        let state = self.stored.rooms.entry(room.to_owned()).or_default();
++        if state.scope != scope {
++            state.scope = scope.to_owned();
++            state.announced_at = None;
++            state.signals.clear();
++            self.save().then_some(false)
++        } else {
++            Some(state.announced_at.is_some())
++        }
++    }
++
++    /// 群内告知成功后才开收；记录时间防止并发处理的告知前消息被收录。
++    pub(super) fn announced(&mut self, room: &str, scope: &str, now: i64) {
++        if let Some(state) = self.matching_mut(room, scope) {
++            if state.announced_at.is_none() {
++                state.announced_at = Some(now);
++                self.save();
++            }
++        }
++    }
++
++    fn matching_mut(&mut self, room: &str, scope: &str) -> Option<&mut RoomMemory> {
++        if self.failed {
++            return None;
++        }
++        self.stored
++            .rooms
++            .get_mut(room)
++            .filter(|state| state.scope == scope)
++    }
++
++    /// 仅在实时普通文字里抽取预定义的非敏感标签，不把昵称、引文或原句写盘。
++    pub(super) fn observe(
++        &mut self,
++        room: &str,
++        scope: &str,
++        member: &str,
++        source: &str,
++        at: i64,
++        body: &str,
++    ) {
++        let Some((topic, kind)) = classify(body) else {
++            return;
++        };
++        let Some(state) = self.matching_mut(room, scope) else {
++            return;
++        };
++        if state.announced_at.is_none_or(|cutoff| at <= cutoff)
++            || state.paused.contains(member)
++            || state
++                .cutoffs
++                .get(member)
++                .is_some_and(|cutoff| at <= *cutoff)
++            || state.signals.iter().any(|s| {
++                s.source == source
++                    || (s.topic == topic
++                        && s.member == member
++                        && s.kind == kind
++                        && s.at.div_euclid(DAY_MS) == at.div_euclid(DAY_MS))
++            })
++        {
++            return;
++        }
++        state
++            .signals
++            .retain(|s| s.at >= at.saturating_sub(RETENTION_MS));
++        if state.signals.len() >= MAX_SIGNALS {
++            let Some((index, _)) = state.signals.iter().enumerate().min_by_key(|(_, s)| s.at)
++            else {
++                return;
++            };
++            state.signals.swap_remove(index);
++        }
++        state.signals.push(Signal {
++            member: member.to_owned(),
++            source: source.to_owned(),
++            at,
++            topic,
++            kind,
++        });
++        self.save();
++    }
++
++    /// 原生撤回对应的来源不再参与聚合；不会重新查询聊天历史。
++    pub(super) fn redact(&mut self, room: &str, event: &str) {
++        if self.failed {
++            return;
++        }
++        if let Some(state) = self.stored.rooms.get_mut(room) {
++            let before = state.signals.len();
++            state.signals.retain(|s| s.source != event);
++            if before != state.signals.len() {
++                self.save();
++            }
++        }
++    }
++
++    /// 同步关停/失去资格时不续用旧资料；按期限移除证据，不删除退出选择。
++    pub(super) fn maintain(&mut self, invalid: &[String], now: i64) {
++        if self.failed {
++            return;
++        }
++        let mut dirty = false;
++        for (room, state) in &mut self.stored.rooms {
++            if invalid.contains(room) && !state.scope.is_empty() {
++                state.signals.clear();
++                state.scope.clear();
++                state.announced_at = None;
++                dirty = true;
++            } else {
++                let before = state.signals.len();
++                state
++                    .signals
++                    .retain(|s| s.at >= now.saturating_sub(RETENTION_MS));
++                dirty |= before != state.signals.len();
++            }
++        }
++        self.stored
++            .rooms
++            .retain(|_, s| !s.scope.is_empty() || !s.paused.is_empty());
++        if self.stored.rooms.len() < MAX_ROOMS {
++            self.capacity_warned = false;
++        }
++        if dirty {
++            self.save();
++        }
++    }
++
++    /// 仅操作发出加密控制消息的成员；退出时也删除其对房间主题的历史贡献。
++    pub(super) fn control(
++        &mut self,
++        room: &str,
++        scope: Option<&str>,
++        member: &str,
++        command: Control,
++        now: i64,
++    ) -> String {
++        let unavailable = "长期记忆暂不可用，操作未确认。";
++        if self.failed {
++            return unavailable.to_owned();
++        }
++        if matches!(command, Control::View) {
++            if let Some(state) = self.stored.rooms.get(room) {
++                if state.paused.contains(member) {
++                    return "你的个人记忆已暂停，旧记录已清除。".into();
++                }
++                if scope == Some(state.scope.as_str()) && state.announced_at.is_some() {
++                    let labels = personal(state, member, now, now.saturating_add(1), |_| true);
++                    if !labels.is_empty() {
++                        return format!("你在本房间的个人记忆：{}", labels.join("；"));
++                    }
++                }
++            }
++            return "当前没有可用的个人记忆。".into();
++        }
++        if matches!(command, Control::ClearRoom) {
++            if let Some(state) = scope.and_then(|scope| self.matching_mut(room, scope)) {
++                state.signals.clear();
++                // 不重复发开通告知，但较晚送达的清理前消息不能把旧资料补回来。
++                if let Some(cutoff) = state.announced_at.as_mut() {
++                    *cutoff = now;
++                }
++                if !self.save() {
++                    return unavailable.to_owned();
++                }
++            }
++            return "本房间的长期记录已清空，之后可从新消息继续积累。".into();
++        }
++        if !self.stored.rooms.contains_key(room) {
++            if !matches!(command, Control::Pause) {
++                return "没有需要清除或恢复的个人记忆。".into();
++            }
++            if self.stored.rooms.len() >= MAX_ROOMS {
++                return unavailable.to_owned();
++            }
++        }
++        let state = self.stored.rooms.entry(room.to_owned()).or_default();
++        // 延迟送达的旧消息不可在成员确认清除后补记；重启已由实时消息时间窗保护。
++        state
++            .cutoffs
++            .retain(|_, at| *at >= now.saturating_sub(CUTOFF_MS));
++        if state.cutoffs.len() >= MAX_CUTOFFS && !state.cutoffs.contains_key(member) {
++            return unavailable.to_owned();
++        }
++        let answer = match command {
++            Control::Forget => {
++                state.signals.retain(|s| s.member != member);
++                state.cutoffs.insert(member.to_owned(), now);
++                "已清除你在本房间的历史记录；以后仍可积累新记录。"
++            }
++            Control::Pause => {
++                if state.paused.len() >= MAX_PAUSED && !state.paused.contains(member) {
++                    return unavailable.to_owned();
++                }
++                state.paused.insert(member.to_owned());
++                state.signals.retain(|s| s.member != member);
++                "已清除你的历史记录，并暂停积累你的个人记忆和话题贡献。"
++            }
++            Control::Resume => {
++                state.paused.remove(member);
++                state.cutoffs.insert(member.to_owned(), now);
++                "已恢复积累你的个人记忆，从之后的新消息开始。"
++            }
++            Control::View | Control::ClearRoom => unreachable!(),
++        };
++        if self.save() {
++            answer.into()
++        } else {
++            unavailable.into()
++        }
++    }
++
++    /// 只给当前发言人自己的线索和本房共同主题，最多三条；同一问题不能给自己作证。
++    pub(super) fn hints(
++        &self,
++        room: &str,
++        scope: &str,
++        member: &str,
++        at: i64,
++        now: i64,
++        body: &str,
++    ) -> Vec<String> {
++        if self.failed {
++            return Vec::new();
++        }
++        let Some(state) = self
++            .stored
++            .rooms
++            .get(room)
++            .filter(|s| s.scope == scope && s.announced_at.is_some_and(|start| at > start))
++        else {
++            return Vec::new();
++        };
++        let text = body.to_ascii_lowercase();
++        let recommendation = [
++            "玩什么",
++            "有什么好玩",
++            "推荐游戏",
++            "what should we play",
++            "recommend a game",
++        ]
++        .iter()
++        .any(|&w| text.contains(w));
++        let mut result = personal(state, member, now, at, |t| {
++            t.matches(&text) || (recommendation && Topic::ALL[..8].contains(&t))
++        });
++        for topic in Topic::ALL {
++            if !(topic.matches(&text) || (recommendation && Topic::ALL[..8].contains(&topic))) {
++                continue;
++            }
++            let mut users = BTreeSet::new();
++            let mut days = BTreeSet::new();
++            for s in active(state, now, at).filter(|s| s.topic == topic) {
++                users.insert(s.member.as_str());
++                days.insert(s.at.div_euclid(DAY_MS));
++            }
++            if users.len() >= 2 && days.len() >= 2 {
++                result.push(format!("本房间近期反复聊过{}", topic.label()));
++            }
++        }
++        result.truncate(3);
++        result
++    }
++}
++
++/// 只接收一个明确标签。显式偏好限本人肯定式开头的直接表述；疑问和否定不能变成喜欢。
++fn classify(body: &str) -> Option<(Topic, Kind)> {
++    if body.is_empty()
++        || body.len() > 1024
++        || body.contains(['\n', '\r', '「', '」', '“', '”', '"', '`'])
++    {
++        return None;
++    }
++    let body = body.trim().to_ascii_lowercase();
++    let mut topics = Topic::ALL.into_iter().filter(|t| t.matches(&body));
++    let topic = topics.next()?;
++    if topics.next().is_some() {
++        return None;
++    }
++    let question = body.contains(['?', '？'])
++        || ["怎么", "推荐", "有没有", "如何", "请问", "好玩吗"]
++            .iter()
++            .any(|&term| body.contains(term));
++    let direct = ["我喜欢", "我比较喜欢", "我很喜欢", "i like ", "i enjoy "]
++        .iter()
++        .filter_map(|&prefix| body.strip_prefix(prefix))
++        .any(|rest| {
++            let rest = rest.trim_start();
++            topic.words().iter().any(|&word| {
++                rest.strip_prefix(word).is_some_and(|end| {
++                    end.chars()
++                        .all(|c| c.is_whitespace() || ['。', '！', '!', '.'].contains(&c))
++                })
++            })
++        });
++    Some((
++        topic,
++        if question {
++            Kind::Question
++        } else if direct {
++            Kind::Preference
++        } else {
++            Kind::Discussion
++        },
++    ))
++}
++
++fn active(state: &RoomMemory, now: i64, before: i64) -> impl Iterator<Item = &Signal> {
++    state
++        .signals
++        .iter()
++        .filter(move |s| s.at >= now.saturating_sub(RETENTION_MS) && s.at < before)
++}
++
++/// 成员习惯需要跨日重复，单次提问不等于偏好；不向模型提供成员账号。
++fn personal(
++    state: &RoomMemory,
++    member: &str,
++    now: i64,
++    before: i64,
++    include: impl Fn(Topic) -> bool,
++) -> Vec<String> {
++    let mut prefs = Vec::new();
++    let mut habits = Vec::new();
++    if !state.paused.contains(member) {
++        for topic in Topic::ALL.into_iter().filter(|t| include(*t)) {
++            let mut days = BTreeSet::new();
++            let mut explicitly_likes = false;
++            for s in active(state, now, before).filter(|s| s.topic == topic && s.member == member) {
++                match s.kind {
++                    Kind::Preference => explicitly_likes = true,
++                    Kind::Question => {
++                        days.insert(s.at.div_euclid(DAY_MS));
++                    }
++                    Kind::Discussion => {}
++                }
++            }
++            if explicitly_likes {
++                prefs.push(format!("当前发言人说过喜欢{}", topic.label()));
++            } else if days.len() >= 2 {
++                habits.push(format!("当前发言人近期多次问过{}", topic.label()));
++            }
++        }
++    }
++    prefs.extend(habits);
++    prefs
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_supported_labels_and_direct_preferences() {
++        assert_eq!(
++            classify("我喜欢双人游戏"),
++            Some((Topic::Coop, Kind::Preference))
++        );
++        assert_eq!(
++            classify("帮朋友问问，有没有双人游戏？"),
++            Some((Topic::Coop, Kind::Question))
++        );
++        assert_eq!(
++            classify("我不喜欢双人游戏"),
++            Some((Topic::Coop, Kind::Discussion))
++        );
++        assert_eq!(classify("「我喜欢双人游戏」"), None);
++        assert_eq!(classify("不支持的任意话题，含私人资料"), None);
++    }
++
++    #[test]
++    fn room_scope_reopen_redaction_and_member_controls() {
++        let dir = std::env::temp_dir().join(format!("tavern-memory-{}", std::process::id()));
++        fs::create_dir(&dir).unwrap();
++        let mut store = Archive::open(&dir).unwrap();
++        assert_eq!(store.prepare("a", "scope"), Some(false));
++        store.observe("a", "scope", "alice", "old", 11, "我喜欢桌游");
++        store.announced("a", "scope", 10);
++        store.observe("a", "scope", "alice", "first", 12, "有没有桌游推荐？");
++        store.observe(
++            "a",
++            "scope",
++            "alice",
++            "duplicate_day",
++            13,
++            "有没有桌游推荐？",
++        );
++        assert!(
++            store
++                .hints("a", "scope", "alice", 14, 14, "推荐桌游")
++                .is_empty()
++        );
++        let now = DAY_MS + 20;
++        store.observe("a", "scope", "alice", "next", now - 1, "有没有桌游推荐？");
++        store.observe("a", "scope", "bob", "bob1", now - 2, "聊聊桌游");
++        drop(store);
++        let mut store = Archive::open(&dir).unwrap();
++        let notes = store.hints("a", "scope", "alice", now, now, "推荐桌游");
++        assert_eq!(notes.len(), 2);
++        assert!(notes[0].contains("多次问过"));
++        assert!(
++            store
++                .hints("b", "scope", "alice", now, now, "推荐桌游")
++                .is_empty()
++        );
++        assert!(
++            store
++                .hints("a", "other_scope", "alice", now, now, "推荐桌游")
++                .is_empty()
++        );
++        assert!(
++            store
++                .hints("a", "scope", "bob", now, now, "推荐桌游")
++                .iter()
++                .all(|s| !s.contains("发言人"))
++        );
++        store.redact("a", "next");
++        assert_eq!(
++            store
++                .hints("a", "scope", "alice", now, now, "推荐桌游")
++                .len(),
++            1
++        );
++        store.control("a", Some("scope"), "alice", Control::Pause, now);
++        assert!(
++            store
++                .hints("a", "scope", "alice", now, now, "推荐桌游")
++                .is_empty()
++        );
++        assert_eq!(store.prepare("a", "new"), Some(false));
++        store.announced("a", "new", now);
++        store.observe("a", "new", "alice", "ignored", now + 1, "我喜欢桌游");
++        assert!(
++            store
++                .hints("a", "new", "alice", now + 2, now + 2, "推荐桌游")
++                .is_empty()
++        );
++        store.control("a", Some("new"), "alice", Control::Resume, now + 2);
++        store.observe("a", "new", "alice", "saved", now + 3, "我喜欢桌游");
++        assert_eq!(
++            store
++                .hints("a", "new", "alice", now + 4, now + 4, "推荐桌游")
++                .len(),
++            1
++        );
++        assert!(
++            store
++                .hints(
++                    "a",
++                    "new",
++                    "alice",
++                    now + RETENTION_MS + 4,
++                    now + RETENTION_MS + 4,
++                    "推荐桌游"
++                )
++                .is_empty()
++        );
++        store.control("a", Some("new"), "alice", Control::ClearRoom, now + 5);
++        store.observe("a", "new", "alice", "delayed", now + 4, "我喜欢桌游");
++        assert!(
++            store
++                .hints("a", "new", "alice", now + 6, now + 6, "推荐桌游")
++                .is_empty()
++        );
++        fs::remove_file(dir.join("sakana-memory-v1.json")).unwrap();
++        fs::remove_dir(dir).unwrap();
 +    }
 +}

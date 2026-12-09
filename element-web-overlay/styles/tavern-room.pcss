@@ -1,3 +1,10 @@
+/* 长期记忆弹窗可在移动端及放大时换行；高对比模式也使用同样的布局。 */
+.mx_SakanaMemoryActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--cpd-space-2x);
+}
+
 /* 仅在普通明暗主题里加色；高对比主题和系统强制颜色沿用 Element 原样。 */
 @media (forced-colors: none) {
     .cpd-theme-light .mx_MatrixChat {

@@ -275,6 +275,23 @@ class FluxContractTest(unittest.IsolatedAsyncioTestCase):
         del room[(flux.EventTypes.RoomEncryption, "")]
         self.assertEqual(await update(), (False, None))
 
+    async def test_sakana_memory_switch_is_creator_only_and_independent(self):
+        room = self.module.api.rooms[ROOM_A]
+        room[(flux.EventTypes.Member, BOB)] = event(flux.EventTypes.Member, ROOM_A, BOB, membership="join")
+
+        async def write(sender=ALICE, key="", **content):
+            return await self.module.check_flux_invite(
+                event(flux.SAKANA_MEMORY_EVENT, ROOM_A, key, sender, **content), room)
+
+        self.assertEqual(await write(enabled=True), (True, None))
+        self.assertEqual(await write(enabled=False), (True, None))
+        self.assertEqual(await write(BOB, enabled=False), (False, None))
+        self.assertEqual(await write(key="someone", enabled=True), (False, None))
+        self.assertEqual(await write(enabled=1), (False, None))
+        self.assertEqual(await write(enabled=True, max_messages=8), (False, None))
+        room[(flux.EventTypes.Member, ALICE)] = event(flux.EventTypes.Member, ROOM_A, ALICE, membership="leave")
+        self.assertEqual(await write(enabled=True), (False, None))
+
     async def test_paid_role_proof_is_bound_to_exact_target_and_rejects_invalid_role(self):
         first, second = flux.FLUX, flux.ROLES["sakana"]
         state = self.module.api.rooms[ROOM_A]

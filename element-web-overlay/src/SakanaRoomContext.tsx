@@ -1,6 +1,6 @@
 import React, { type JSX, useEffect, useRef, useState } from "react";
 import { Button } from "@vector-im/compound-web";
-import { EventType, JoinRule, KnownMembership, RoomStateEvent, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
+import { EventType, JoinRule, KnownMembership, MsgType, RoomStateEvent, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
 
 import Modal from "../../Modal";
 import BaseDialog from "../../components/views/dialogs/BaseDialog";
@@ -9,6 +9,7 @@ import { getCurrentLanguage } from "../../languageHandler";
 import { isTavernClient } from "./RoomInvites";
 
 const CONTEXT_EVENT = "space.pingxingxian.tavern.sakana_context";
+const MEMORY_EVENT = "space.pingxingxian.tavern.sakana_memory";
 const SAKANA = "@bot_sakana:matrix.pingxingxian.space";
 type Settings = { enabled: boolean; max_messages: number; max_minutes: number; exclude_mentions_to_others: boolean };
 const DEFAULT_SETTINGS: Settings = { enabled: false, max_messages: 8, max_minutes: 10, exclude_mentions_to_others: true };
@@ -16,6 +17,7 @@ const DEFAULT_SETTINGS: Settings = { enabled: false, max_messages: 8, max_minute
 declare module "matrix-js-sdk/src/types" {
     interface StateEvents {
         [CONTEXT_EVENT]: Settings;
+        [MEMORY_EVENT]: { enabled: boolean };
     }
 }
 
@@ -58,11 +60,9 @@ export function SakanaRoomContextControls({ client, room }: { client: MatrixClie
 
     if (!isTavernClient(client) || !canUse(room)) return null;
     const settings = readSettings(room);
-    if (!canManage(client, room)) {
-        return settings.enabled ? <span>{copy("Sakana 上下文已开启", "Sakana context is on")}</span> : null;
-    }
-    return (
-        <AccessibleButton
+    const owner = canManage(client, room);
+    return <>
+        {owner ? <AccessibleButton
             kind="secondary"
             element="button"
             type="button"
@@ -72,8 +72,96 @@ export function SakanaRoomContextControls({ client, room }: { client: MatrixClie
             }}
         >
             {settings.enabled ? copy("Sakana 上下文 · 已开", "Sakana context · On") : copy("Sakana 上下文", "Sakana context")}
+        </AccessibleButton> : settings.enabled ? <span>{copy("Sakana 上下文已开启", "Sakana context is on")}</span> : null}
+        <AccessibleButton kind="secondary" element="button" type="button"
+            onClick={() => Modal.createDialog(SakanaMemoryDialog, { client, room })}>
+            {copy("长期记忆", "Long-term memory")}
         </AccessibleButton>
-    );
+    </>;
+}
+
+/** 房间开关只放布尔值，不把任何推断、成员资料或摘要写入 Matrix 房间状态。 */
+function memoryEnabled(room: Room): boolean {
+    const current = room.currentState.getStateEvents(MEMORY_EVENT, "");
+    if (!current) return true;
+    const creator = room.currentState.getStateEvents(EventType.RoomCreate, "")?.getSender();
+    return Boolean(creator && current.getSender() === creator && current.getContent().enabled === true);
+}
+
+type MemoryAction = "view" | "forget" | "pause" | "resume" | "clear-room";
+
+function SakanaMemoryDialog({ client, room, onFinished }: { client: MatrixClient; room: Room; onFinished: () => void }): JSX.Element {
+    const [enabled, setEnabled] = useState(() => memoryEnabled(room));
+    const [status, setStatus] = useState("");
+    const [busy, setBusy] = useState(false);
+    const pending = useRef(false);
+    const closed = useRef(false);
+    useEffect(() => {
+        closed.current = false;
+        const refresh = (): void => setEnabled(memoryEnabled(room));
+        room.currentState.on(RoomStateEvent.Events, refresh);
+        return () => {
+            closed.current = true;
+            room.currentState.off(RoomStateEvent.Events, refresh);
+        };
+    }, [room.currentState]);
+
+    const operate = async (action: MemoryAction | "toggle"): Promise<void> => {
+        if (pending.current || !isTavernClient(client) || !canUse(room)) return;
+        if ((action === "toggle" || action === "clear-room") && !canManage(client, room)) return;
+        pending.current = true;
+        setBusy(true);
+        setStatus("");
+        try {
+            if (action === "toggle") {
+                if (enabled !== memoryEnabled(room)) {
+                    setEnabled(memoryEnabled(room));
+                    setStatus(copy("设置已更新，请按当前状态重新选择。", "The setting changed. Review the current state and try again."));
+                    return;
+                }
+                await client.sendStateEvent(room.roomId, MEMORY_EVENT, { enabled: !enabled }, "");
+                if (!closed.current) setEnabled(!enabled);
+            } else {
+                // 发送加密的房间通知，不走真实 @、模型生成或短期上下文入口。
+                await client.sendMessage(room.roomId, { msgtype: MsgType.Notice, body: `!sakana-memory ${action}` });
+                if (!closed.current) setStatus(copy("请求已发送。请在房间里查看 Sakana 的回执。", "Request sent. Check Sakana's reply in the room."));
+            }
+        } catch {
+            if (!closed.current) setStatus(copy("操作未确认，请核对房间权限或稍后重试。", "Could not confirm the action. Check room permissions or try again."));
+        } finally {
+            pending.current = false;
+            if (!closed.current) setBusy(false);
+        }
+    };
+    const owner = canManage(client, room);
+    return <BaseDialog title={copy("Sakana 长期记忆", "Sakana long-term memory")} onFinished={onFinished}>
+        <p>{enabled ? copy("本房间的长期记忆已开启。Sakana 发出群内告知后才开始积累。", "Long-term memory is on. Sakana starts learning only after notifying this room.")
+            : copy("本房间的长期记忆已关闭。", "Long-term memory is off for this room.")}</p>
+        <p>{copy("Sakana 只保留本房的常见话题、提问习惯和明确偏好标签，最多 30 天，不保存原文。被 @ 时，相关标签会以明文发给模型。",
+            "Sakana keeps only tags for recurring topics, questions, and stated preferences in this room for up to 30 days. It does not keep original messages. Relevant tags are sent to the model in plaintext when Sakana is mentioned.")}</p>
+        <h3>{copy("我的记忆", "My memory")}</h3>
+        <p>{copy("回执在本房间可见；暂停会清除你的记录和话题贡献，不影响其他成员。", "Replies are visible in this room. Pausing clears your memory and topic contributions without affecting other members.")}</p>
+        <div className="mx_SakanaMemoryActions">
+            <Button kind="secondary" type="button" disabled={busy || !enabled} onClick={() => void operate("view")}>{copy("在房间里查看", "View in room")}</Button>
+            <Button kind="secondary" type="button" disabled={busy} onClick={() => void operate("forget")}>{copy("清除我的记录", "Clear mine")}</Button>
+            <Button kind="secondary" type="button" disabled={busy} onClick={() => void operate("pause")}>{copy("暂停个人记忆", "Pause mine")}</Button>
+            <Button kind="secondary" type="button" disabled={busy} onClick={() => void operate("resume")}>{copy("恢复个人记忆", "Resume mine")}</Button>
+        </div>
+        {owner && <>
+            <h3>{copy("房间管理", "Room controls")}</h3>
+            <p>{copy("关闭会清除本房长期记录。清空后可以继续积累，两种操作都保留成员的退出选择和短期上下文设置。",
+                "Turning memory off clears this room's long-term records. Clearing lets it learn again. Both preserve members' opt-outs and short-term context settings.")}</p>
+            <div className="mx_SakanaMemoryActions">
+                <Button kind="secondary" type="button" disabled={busy} onClick={() => void operate("toggle")}>
+                    {enabled ? copy("关闭并清除", "Turn off and clear") : copy("开启长期记忆", "Turn on memory")}
+                </Button>
+                <Button kind="secondary" type="button" disabled={busy || !enabled} onClick={() => void operate("clear-room")}>
+                    {copy("清空全房记录", "Clear room memory")}
+                </Button>
+            </div>
+        </>}
+        {status && <p role="status">{status}</p>}
+    </BaseDialog>;
 }
 
 function SakanaContextDialog({ client, room, onFinished }: { client: MatrixClient; room: Room; onFinished: () => void }): JSX.Element {
@@ -115,8 +203,8 @@ function SakanaContextDialog({ client, room, onFinished }: { client: MatrixClien
     return (
         <BaseDialog title={copy("Sakana 群聊上下文", "Sakana conversation context")} onFinished={onFinished}>
             <form onSubmit={save}>
-                <p>{copy("关闭时只发送点名 Sakana 的当前消息。开启后，Sakana 会在群里告知：被点名时会把设置范围内的同房文字以明文发给模型。",
-                        "When off, only the triggering message is sent. When on, Sakana will notify the room that mentioning it sends the selected recent text to the model in plaintext.")}</p>
+                <p>{copy("这里只控制近期消息，不改变长期记忆。开启后，Sakana 会先在群里告知；被点名时，会把设置范围内的同房文字以明文发给模型。",
+                        "This controls recent messages only, not long-term memory. When enabled, Sakana notifies the room before including selected recent text in plaintext when mentioned.")}</p>
                 <p><label>
                     <input type="checkbox" checked={settings.enabled} disabled={busy} onChange={(event) =>
                         setSettings({ ...settings, enabled: event.target.checked })} />
