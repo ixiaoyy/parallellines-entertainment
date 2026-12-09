@@ -1079,7 +1079,7 @@ new file mode 100644
 +                })
 +            });
 +            let prompt = match history {
-+                Some(history) => prefix + &history,
++                Some(history) => prefix + history.as_str(),
 +                None if prefix.is_empty() => body.to_owned(),
 +                None => prefix + CURRENT_MESSAGE + body,
 +            };
