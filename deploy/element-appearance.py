@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""发布或回退 Tavern 的认证页背景，沿用现网 SSO 的独立恢复与前后像守卫。"""
+"""发布或回退 Tavern 的单项前端配置，沿用 SSO 恢复与精确前后像。"""
 
 import argparse
 import ast
@@ -20,7 +20,7 @@ ROOT = Path('/data/services/parallellines-entertainment')
 PROGRAM = ROOT / 'sso-operations.py'
 STATE = ROOT / 'main-login.json'
 WORK = ROOT / 'runtime/element-background-v1'
-JOURNAL = WORK / 'transition.json'
+VERIFICATION_WORK = ROOT / 'runtime/element-verification-v1'
 SOURCE = Path(__file__).resolve().parent.parent / 'config/element.json'
 IDENTITY = ('uid', 'gid', 'mode', 'device', 'inode')
 MOUNTED = ('element', 'prepared')
@@ -96,8 +96,27 @@ def load_release_tools():
     return native, sso
 
 
-def begin(native, sso, runner, value, paths):
-    """生成只改变背景的一组精确前后像；原始登录回退的 before 备份不动。"""
+def element_candidate(before, source, policy):
+    """每次只读发布源中的目标字段，其余值来自登记过的当前配置。"""
+    original, reviewed = json.loads(before), json.loads(source)
+    if policy == 'verification':
+        require(reviewed.get('force_verification') is False, 'invalid_optional_verification_source')
+        return encode({**original, 'force_verification': False})
+    branding = reviewed.pop('branding', {})
+    existing_policy = {}
+    if 'force_verification' in original:
+        existing_policy['force_verification'] = original.pop('force_verification')
+    reviewed.pop('force_verification', None)
+    require(reviewed == original and set(branding) == {'welcome_background_url'} and
+            isinstance(branding['welcome_background_url'], str) and
+            re.fullmatch(r'data:image/svg\+xml,[^()\s]+', branding['welcome_background_url']) and
+            unquote(branding['welcome_background_url']) == 'data:image/svg+xml,' + NEUTRAL_SVG,
+            'only_neutral_element_background_allowed')
+    return encode({**original, **existing_policy, 'branding': branding})
+
+
+def begin(native, sso, runner, value, paths, work, policy):
+    """只生成一项配置变更的前后像；原始登录回退的 before 备份不动。"""
     status = sso.main_login_status(runner)
     require(status['healthy'] and status['main_login_enabled'] and status.get('public_element_https'),
             'tavern_login_not_healthy')
@@ -110,14 +129,7 @@ def begin(native, sso, runner, value, paths):
             inode[name] = {key: metadata[key] for key in IDENTITY}
     require(old['element'] == sso.backup_content(value, 'element', 'after') and
             old['prepared'] == sso.backup_content(value, 'prepared', 'after'), 'registered_sso_after_images_changed')
-    candidate = SOURCE.read_bytes()
-    proposed = json.loads(candidate)
-    original = json.loads(old['element'])
-    branding = proposed.pop('branding', {})
-    require(proposed == original and set(branding) == {'welcome_background_url'} and
-            re.fullmatch(r'data:image/svg\+xml,[^()\s]+', branding['welcome_background_url']) and
-            unquote(branding['welcome_background_url']) == 'data:image/svg+xml,' + NEUTRAL_SVG,
-            'only_neutral_element_background_allowed')
+    candidate = element_candidate(old['element'], SOURCE.read_bytes(), policy)
     prepared = json.loads(old['prepared'])
     prepared['files']['config/element.json'] = digest(candidate)
     prepared = encode(prepared)
@@ -130,22 +142,22 @@ def begin(native, sso, runner, value, paths):
     for side, files in (('before', old), ('after', new)):
         hashes[side] = {}
         for name, content in files.items():
-            sso.save_private_snapshot(WORK / (name + '.' + side), content)
+            sso.save_private_snapshot(work / (name + '.' + side), content)
             hashes[side][name] = digest(content)
     journal = {'status': 'prepared', 'hashes': hashes, 'inode': inode, 'program_sha256': value['program_sha256']}
-    update_private(JOURNAL, encode(journal))
+    update_private(work / 'transition.json', encode(journal))
     return journal
 
 
-def images(journal, paths):
-    sides = {side: {name: private_read(WORK / (name + '.' + side)) for name in paths}
+def images(journal, paths, work):
+    sides = {side: {name: private_read(work / (name + '.' + side)) for name in paths}
              for side in ('before', 'after')}
     require({side: {name: digest(data) for name, data in files.items()} for side, files in sides.items()}
             == journal['hashes'], 'element_ui_backup_changed')
     return sides
 
 
-def inspect_files(sso, paths, sides, journal):
+def inspect_files(sso, paths, sides, journal, work):
     """只接受本次两个版本，或有写意图的单个已知断点；拒绝后续发布漂移。"""
     result = {}
     for name, path in paths.items():
@@ -162,7 +174,7 @@ def inspect_files(sso, paths, sides, journal):
             side = intent.get('side')
             require(re.fullmatch(name + r'\.write-[0-9a-f]{16}', earlier) and side in sides,
                     'invalid_element_ui_write_intent')
-            snapshot = private_read(WORK / earlier)
+            snapshot = private_read(work / earlier)
             require(digest(snapshot) == intent.get('sha256'), 'element_ui_write_snapshot_changed')
             valid = sso.intermediate_content_matches(content, snapshot, sides[side][name])
         require(valid, 'unknown_element_ui_preimage_' + name)
@@ -184,9 +196,9 @@ def mounted_write(path, current, new, expected_identity):
         os.fsync(handle.fileno())
 
 
-def switch(native, sso, runner, paths, sides, journal, side):
+def switch(native, sso, runner, paths, sides, journal, side, work, policy):
     """完成指定过渡，核真实 HTTP/独立 SSO 健康以后才结案。"""
-    current = inspect_files(sso, paths, sides, journal)
+    current = inspect_files(sso, paths, sides, journal, work)
     # 如果上次写入中断，要先收尾该文件，再继续其他已登记的目标。
     interrupted = journal.get('intent', {}).get('name')
     order = ([interrupted] if interrupted else []) + [name for name in paths if name != interrupted]
@@ -196,40 +208,42 @@ def switch(native, sso, runner, paths, sides, journal, side):
             continue
         path = native.owned(paths[name])
         if name in MOUNTED:
-            require(len(list(WORK.glob('*.write-*'))) < 64, 'element_ui_write_journal_bound')
+            require(len(list(work.glob('*.write-*'))) < 64, 'element_ui_write_journal_bound')
             name_snapshot = name + '.write-' + secrets.token_hex(8)
-            sso.save_private_snapshot(WORK / name_snapshot, current[name])
+            sso.save_private_snapshot(work / name_snapshot, current[name])
             journal['intent'] = {'name': name, 'snapshot': name_snapshot, 'side': side,
                                  'sha256': digest(current[name])}
-            update_private(JOURNAL, encode(journal))
+            update_private(work / 'transition.json', encode(journal))
             mounted_write(path, current[name], data, journal['inode'][name])
         else:
             require(sso.file_snapshot(path)[0] == current[name], 'element_ui_receipt_raced')
             update_private(path, data)
-    require(inspect_files(sso, paths, sides, journal) == sides[side], 'element_ui_write_back_mismatch')
+    require(inspect_files(sso, paths, sides, journal, work) == sides[side], 'element_ui_write_back_mismatch')
     value = sso.load_record()
     saved, items = native.live_module_record(runner)
     require(saved['container_ids'] == value['container_ids'], 'element_container_changed')
     element = native.select(items, native.PROJECT, 'element')
     other = 'before' if side == 'after' else 'after'
-    runner.run('element_background_sync', ['docker', 'exec', element['id'], 'sh', '-c', sso.ELEMENT_SYNC,
-               'element-background', journal['hashes'][other]['element'], journal['hashes'][side]['element']])
+    runner.run(f'element_{policy}_sync', ['docker', 'exec', element['id'], 'sh', '-c', sso.ELEMENT_SYNC,
+               'element-config', journal['hashes'][other]['element'], journal['hashes'][side]['element']])
     config = native.request_status('http://127.0.0.1:13101/config.json', expected_json=True)
-    require(config == json.loads(sides[side]['element']), 'served_element_background_mismatch')
+    require(config == json.loads(sides[side]['element']), f'served_element_{policy}_mismatch')
     status = sso.main_login_status(runner)
     require(status['main_login_enabled'] and status['healthy'] and
             (side == 'before' or status.get('public_element_https')),
             'tavern_sso_readback_failed')
     journal.pop('intent', None)
     journal['status'] = 'active' if side == 'after' else 'rolled_back'
-    update_private(JOURNAL, encode(journal))
-    return {'complete': True, 'background': journal['status'], 'main_login_enabled': True,
+    update_private(work / 'transition.json', encode(journal))
+    return {'complete': True, policy: journal['status'], 'main_login_enabled': True,
             'public_element_https': status.get('public_element_https', False), 'service_restarted': False}
 
 
-def main(operation):
+def main(operation, policy='background'):
     """只操作已启用主站登录的 Tavern；回退保留账号、权限和加密。"""
     require(os.geteuid() == 0, 'root_required')
+    work = VERIFICATION_WORK if policy == 'verification' else WORK
+    journal_path = work / 'transition.json'
     native, sso = load_release_tools()
     with sso.write_operation_lock():
         value = sso.load_record()
@@ -245,29 +259,34 @@ def main(operation):
         paths = {name: sso.TARGETS[name] for name in MOUNTED}
         paths.update(element_after=sso.BACKUP / 'element.after', prepared_after=sso.BACKUP / 'prepared.after',
                      receipt=STATE)
-        native.owned(WORK).mkdir(mode=0o700, exist_ok=True)
-        meta = WORK.stat()
+        native.owned(work).mkdir(mode=0o700, exist_ok=True)
+        meta = work.stat()
         require(meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o700, 'unsafe_element_ui_backup_directory')
-        if native.owned(JOURNAL).exists():
-            journal = json.loads(private_read(JOURNAL))
+        if native.owned(journal_path).exists():
+            journal = json.loads(private_read(journal_path))
             require(journal['program_sha256'] == value['program_sha256'], 'element_ui_sso_revision_changed')
         else:
             require(operation == 'apply', 'element_ui_release_not_found')
-            journal = begin(native, sso, runner, value, paths)
-        sides = images(journal, paths)
+            journal = begin(native, sso, runner, value, paths, work, policy)
+        sides = images(journal, paths, work)
         if operation == 'apply':
-            require(SOURCE.read_bytes() == sides['after']['element'], 'element_ui_candidate_changed')
-        return switch(native, sso, runner, paths, sides, journal, 'after' if operation == 'apply' else 'before')
+            candidate = element_candidate(sides['before']['element'], SOURCE.read_bytes(), policy)
+            require(json.loads(candidate) == json.loads(sides['after']['element']), 'element_ui_candidate_changed')
+        return switch(native, sso, runner, paths, sides, journal,
+                      'after' if operation == 'apply' else 'before', work, policy)
 
 
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=OPERATIONS)
+    parser.add_argument('--policy', choices=('background', 'verification'), default='background')
+    args = parser.parse_args()
     try:
-        print(json.dumps(main(parser.parse_args().operation), sort_keys=True))
+        print(json.dumps(main(args.operation, args.policy), sort_keys=True))
     except Exception as error:
         message = str(error)
         code = message if re.fullmatch(r'[A-Za-z0-9_:.-]{1,160}', message) else type(error).__name__
-        print(json.dumps({'complete': False, 'error': code, 'record': str(JOURNAL)}, sort_keys=True))
+        work = VERIFICATION_WORK if args.policy == 'verification' else WORK
+        print(json.dumps({'complete': False, 'error': code, 'record': str(work / 'transition.json')}, sort_keys=True))
         raise SystemExit(1) from None

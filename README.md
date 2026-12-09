@@ -27,8 +27,8 @@
 | --- | --- |
 | `upstream.lock.json` | 官方组件版本、源码提交、不可变镜像及核对层级 |
 | `compose.yaml` | 独立 Element、Synapse、PostgreSQL；应用仅映射服务器回环，数据库无宿主端口 |
-| `config/element.json` | 固定本实例 homeserver、启用原生 SSO 自动跳转，并将认证页风景背景换为纯色；保留原生密钥和设备验证 |
-| `deploy/element-appearance.py` | 精确发布或回退认证页背景；不重启容器或回退主站登录 |
+| `config/element.json` | 固定本实例 homeserver，启用原生 SSO 自动跳转；登录不强制验证设备，保留手动验证与密钥恢复 |
+| `deploy/element-appearance.py` | 分别发布或回退认证页背景、设备验证策略；不重启容器或回退主站登录 |
 | `element-web-overlay/styles/tavern-room.pcss` | 房间消息、引用、顶栏和输入框的前端样式；通过 `apply.py` 接入 Element 原生样式索引，本地候选不代表线上已更新 |
 | `config/synapse-public.yaml` | 必要原生非秘密配置及主站 OIDC；不含运行密钥，不可单独启动 |
 | `docs/OPERATIONS.md` | 原生生成、私有配置、生产验收与停止恢复契约 |
@@ -39,13 +39,15 @@
 
 已有实例只改背景时，由获准的服务器操作者把同一已审提交的 `deploy/element-appearance.py` 与 `config/element.json` 放入同一私有发布目录，保留相对路径，以 root 执行 `python3 -B deploy/element-appearance.py apply`。动作同时同步 Element 实际提供的副本和已有 SSO 恢复登记，最终核公网配置。恢复只执行同目录的 `python3 -B deploy/element-appearance.py rollback`，保留登录、账号、加密与房间权限；意外中断先用同一入口续做或回退，拒绝覆盖未知变动。
 
+设备验证策略单独走 `python3 -B deploy/element-appearance.py apply --policy verification`，回退用 `rollback --policy verification`。只有另获本次生产授权才执行。操作保留现网背景及登录配置，不改账号、设备记录或加密密钥；各次配置发布按逆序回退，遇到前像漂移时停止。上线后应在新浏览器检查主站登录后不被强制确认，再确认设置中仍可手动验证设备。
+
 ## 已部署首期的原生使用
 
 主站登录切换前，已部署首期仍使用原生账号和邀请码；服务器应为 `matrix.pingxingxian.space`。切换后只使用主站登录，新主站用户由 Synapse 原生 SSO 自动创建本站身份，不再需要邀请码。
 
 仅首期原生注册使用邀请码；主站登录切换后不再发放或使用。首批邀请码最多 10 次，初始有效期 7 天，具体到期值以私有引导回执 `/data/services/parallellines-entertainment/data/synapse/bootstrap-private.json` 和原生 API 为准。不要分享私有回执或在公开 Actions 日志中输出邀请码。
 
-首次登录按 Element 原生提示完成设备验证并妥善保管恢复密钥；本项目没有关闭或改写这一流程。
+当前仓库默认不强制设备验证；需要在新设备读取加密历史时，可主动验证设备并妥善保管恢复密钥。已运行版本是否应用该策略以配置回读和浏览器验收为准。
 
 ## 首期入口恢复
 

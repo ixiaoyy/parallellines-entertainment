@@ -6,6 +6,7 @@
     }
   },
   "disable_custom_urls": true,
+  "force_verification": false,
   "sso_redirect_options": {
     "immediate": true
   },
