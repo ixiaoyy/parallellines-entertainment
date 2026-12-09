@@ -3,12 +3,15 @@
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 
 
 REVISION = "7001d81efc9ff634e29494d714a986cd514aff74"
 OVERLAY = Path(__file__).resolve().parent
 WEB = "apps/web/src/"
+ROOM_LIST_ITEM = ("packages/shared-components/src/room-list/VirtualizedRoomListView/"
+                  "RoomListItemWrapper/RoomListItemView/")
 
 
 def git(root, *args):
@@ -434,8 +437,7 @@ def room_header(source):
 def room_list_wechat(source):
     """房间列表菜单复用已有 ViewModel 动作，不让通用组件依赖 Tavern 或 Matrix 客户端。"""
     vm = WEB + "viewmodels/room-list/RoomListItemViewModel.ts"
-    folder = ("packages/shared-components/src/room-list/VirtualizedRoomListView/"
-              "RoomListItemWrapper/RoomListItemView/")
+    folder = ROOM_LIST_ITEM
     view = folder + "RoomListItemView.tsx"
     menu = folder + "RoomListItemMoreOptionsMenu.tsx"
     model = replace_once(
@@ -473,6 +475,167 @@ def room_list_wechat(source):
         menu,
     )
     return [(vm, model), (view, view_data), (menu, menu_data)]
+
+
+def room_list_characters(source, replacements):
+    """沿用房间行的 ViewModel，仅传渲染槽；共享组件不认识 Matrix 客户端。"""
+    vm = WEB + "viewmodels/room-list/RoomListItemViewModel.ts"
+    view = ROOM_LIST_ITEM + "RoomListItemView.tsx"
+    content = ROOM_LIST_ITEM + "RoomListItemContent.tsx"
+    model = replace_once(
+        replacements[vm],
+        'import { fetchUserStatus } from "../../utils/userStatus";',
+        'import { fetchUserStatus } from "../../utils/userStatus";\n'
+        'import { createTavernRoomCharacters } from "../../utils/tavern-invite/TavernCharacters";',
+        vm,
+    )
+    replacements[vm] = replace_once(
+        model,
+        '    public onOpenRoom = (): void => {',
+        '    // 私聊在头像槽展示小人，房间才有成员预览。\n'
+        '    public renderTavernRoomCharacters = (): ReturnType<typeof createTavernRoomCharacters> => {\n'
+        '        const { client, room } = this.props;\n'
+        '        if (this.snapshot.current.isDm) return null;\n'
+        '        return createTavernRoomCharacters(client, room);\n'
+        '    };\n\n'
+        '    public onOpenRoom = (): void => {',
+        vm,
+    )
+    replacements[view] = replace_once(
+        replacements[view],
+        '    onWechatBinding?: () => void;',
+        '    onWechatBinding?: () => void;\n    renderTavernRoomCharacters?: () => ReactNode;',
+        view,
+    )
+    content_data = replace_once(
+        source_file(source, content),
+        '    const item = useViewModel(vm);',
+        '    const item = useViewModel(vm);\n'
+        '    const characters = !isDragging && vm.renderTavernRoomCharacters?.();',
+        content,
+    )
+    replacements[content] = replace_once(
+        content_data,
+        '                        {item.name}',
+        '''                        {characters ? (
+                            <span className="mx_TavernRoomLabel">
+                                <span className="mx_TavernRoomLabel_name">{item.name}</span>
+                                {characters}
+                            </span>
+                        ) : item.name}''',
+        content,
+    )
+
+    sidebar = WEB + "components/views/rooms/RoomListPanel/RoomListView.tsx"
+    sidebar_data = replace_once(
+        source_file(source, sidebar),
+        'import { SDKContext } from "../../../../contexts/SDKContext.ts";',
+        'import { SDKContext } from "../../../../contexts/SDKContext.ts";\n'
+        'import DMRoomMap from "../../../../utils/DMRoomMap";\n'
+        'import { tavernDirectCharacter } from "../../../../utils/tavern-invite/TavernCharacters";',
+        sidebar,
+    )
+    sidebar_data = replace_once(
+        sidebar_data,
+        '        if (room instanceof Room) return <DecoratedRoomAvatarView room={room} />;',
+        '''        if (room instanceof Room) {
+            const client = sdkContext.client;
+            const userId = DMRoomMap.shared().getUserIdForRoomId(room.roomId);
+            const character = client ? tavernDirectCharacter(client, room, userId ?? undefined) : undefined;
+            return <DecoratedRoomAvatarView room={room} character={character} />;
+        }''',
+        sidebar,
+    )
+    replacements[sidebar] = replace_once(sidebar_data, "        return null;\n    }, []);",
+                                          "        return null;\n    }, [sdkContext.client]);", sidebar)
+    avatar = WEB + "components/views/avatars/DecoratedRoomAvatarView.tsx"
+    avatar_data = replace_once(source_file(source, avatar), '    room: Room;', '    room: Room;\n    character?: JSX.Element;', avatar)
+    avatar_data = replace_once(avatar_data, '    room,\n}: DecoratedRoomAvatarViewProps)',
+                               '    room,\n    character,\n}: DecoratedRoomAvatarViewProps)', avatar)
+    avatar_data = replace_once(
+        avatar_data,
+        '    if (!vm.badgeDecoration) return <RoomAvatar size="32px" room={room} />;',
+        '    const idle = character && <span className="mx_TavernPersonAvatar">{character}</span>;\n'
+        '    if (!vm.badgeDecoration) return idle ?? <RoomAvatar size="32px" room={room} />;',
+        avatar,
+    )
+    replacements[avatar] = replace_once(
+        avatar_data,
+        '            <RoomAvatar className={classNames("mx_RoomAvatarView_RoomAvatar", maskClass)} size="32px" room={room} />',
+        '            {idle ?? <RoomAvatar className={classNames("mx_RoomAvatarView_RoomAvatar", maskClass)} size="32px" room={room} />}',
+        avatar,
+    )
+
+
+def timeline_characters(source):
+    """接原生实时追加和消息组昵称槽；不从渲染或历史分页判断是否刚发言。"""
+    timeline = WEB + "components/structures/TimelinePanel.tsx"
+    timeline_data = replace_once(
+        source_file(source, timeline),
+        'import MessagePanel from "./MessagePanel";',
+        'import MessagePanel from "./MessagePanel";\n'
+        'import { markLiveTavernCharacter } from "../../utils/tavern-invite/TavernCharacters";',
+        timeline,
+    )
+    timeline_data = replace_once(
+        timeline_data,
+        "            const lastLiveEvent = liveEvents[liveEvents.length - 1];",
+        '''            const lastLiveEvent = liveEvents[liveEvents.length - 1];
+            const client = MatrixClientPeg.safeGet();
+            // 仅对已打开房间底部收到的最后一条实时消息登记，离线补齐和线程不触发。
+            if (this.context.timelineRenderingType === TimelineRenderingType.Room &&
+                client.getSyncState() === SyncState.Syncing && lastLiveEvent === ev) {
+                markLiveTavernCharacter(client, room, ev);
+            }''',
+        timeline,
+    )
+    tile = WEB + "components/views/rooms/EventTile.tsx"
+    tile_data = replace_once(
+        source_file(source, tile),
+        'import { EventTileSenderAdapter } from "./EventTile/EventTileSenderAdapter";',
+        'import { EventTileSenderAdapter } from "./EventTile/EventTileSenderAdapter";\n'
+        'import { withTavernMessageCharacter } from "../../../utils/tavern-invite/TavernCharacters";',
+        tile,
+    )
+    tile_data = replace_once(
+        tile_data,
+        "        const sender =\n            eventTileSnapshot.sender.profileMode",
+        "        const baseSender =\n            eventTileSnapshot.sender.profileMode",
+        tile,
+    )
+    tile_data = replace_once(
+        tile_data,
+        "        // Interaction slots.",
+        '''        const sender = baseSender &&
+            this.context.timelineRenderingType === TimelineRenderingType.Room &&
+            eventTileRenderState.root.shape === "Room" && this.props.layout !== Layout.IRC
+            ? withTavernMessageCharacter(MatrixClientPeg.safeGet(), this.props.mxEvent, baseSender)
+            : baseSender;
+
+        // Interaction slots.''',
+        tile,
+    )
+    return [(timeline, timeline_data), (tile, tile_data)]
+
+
+def character_settings(source):
+    """角色选择放在原生个人设置里，不复用头像字段。"""
+    relative = WEB + "components/views/settings/UserProfileSettings.tsx"
+    data = replace_once(
+        source_file(source, relative),
+        'import { useMatrixClientContext } from "../../../contexts/MatrixClientContext";',
+        'import { useMatrixClientContext } from "../../../contexts/MatrixClientContext";\n'
+        'import { TavernCharacterSettings } from "../../../utils/tavern-invite/TavernCharacters";',
+        relative,
+    )
+    data = replace_once(
+        data,
+        '                <UsernameBox username={client.getSafeUserId()} />',
+        '                <TavernCharacterSettings client={client} />\n'
+        '                <UsernameBox username={client.getSafeUserId()} />',
+        relative,
+    )
+    return relative, data
 
 
 def role_profile_header(source):
@@ -559,16 +722,32 @@ def plan(source):
     if directory.exists() or directory.is_symlink():
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), ready_view(source), invite_dialog(source), room_header(source),
-                         role_profile_header(source), space_panel(source), *room_list_wechat(source)])
-    additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_text(encoding="utf-8")
+                         role_profile_header(source), space_panel(source), *room_list_wechat(source),
+                         *timeline_characters(source), character_settings(source)])
+    room_list_characters(source, replacements)
+    additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_bytes()
                  for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
-                              "SakanaRoomContext.tsx", "WechatBinding.tsx")}
+                              "SakanaRoomContext.tsx", "WechatBinding.tsx", "TavernCharacters.tsx",
+                              "TavernCharacterProfile.ts")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
-    room_style = Path("apps/web/res/css/views/rooms/_TavernRoom.pcss")
-    style_target = source / room_style
-    if style_target.exists() or any(p.is_symlink() for p in (style_target, *style_target.parents)):
-        raise ValueError("unsafe or existing Tavern room stylesheet target")
-    additions[room_style] = (OVERLAY / "styles" / "tavern-room.pcss").read_text(encoding="utf-8")
+    for filename, name in (("tavern-room.pcss", "_TavernRoom.pcss"),
+                           ("tavern-characters.pcss", "_TavernCharacters.pcss")):
+        style = Path("apps/web/res/css/views/rooms") / name
+        additions[style] = (OVERLAY / "styles" / filename).read_bytes()
+    # Element 原生构建会复制 res/media；版本目录让旧构建继续使用原来的图。
+    assets = OVERLAY / "media" / "tavern-characters" / "v1"
+    manifest = additions[directory.relative_to(source) / "TavernCharacterProfile.ts"].decode()
+    ids = re.findall(r'id: "(\d{2}-[a-z]+)"', manifest)
+    if len(ids) != 10 or len(set(ids)) != 10:
+        raise ValueError("expected 10 distinct Tavern characters")
+    for character_id in ids:
+        for extension in (".png", ".webp"):
+            name = character_id + extension
+            additions[Path("apps/web/res/media/tavern-characters/v1") / name] = (assets / name).read_bytes()
+    for relative in additions:
+        target = source / relative
+        if target.exists() or any(p.is_symlink() for p in (target, *target.parents)):
+            raise ValueError(f"unsafe or existing Tavern overlay target: {relative}")
     return directory, replacements, additions
 
 
@@ -580,11 +759,12 @@ def main():
     source = args.source.resolve()
     directory, replacements, additions = plan(source)
     if args.apply:
-        directory.mkdir()
         for relative, data in replacements.items():
             (source / relative).write_bytes(data.encode())
         for relative, data in additions.items():
-            (source / relative).write_bytes(data.encode())
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
     print(f"{'Applied' if args.apply else 'Checked'} {REVISION}: {len(replacements)} patched, {len(additions)} added")
 
 

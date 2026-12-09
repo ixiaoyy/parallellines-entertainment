@@ -19,4 +19,8 @@ python3 -B "$overlay/apply.py" "$source" --apply
 VERSION=1.12.35 pnpm --dir apps/web build
 [[ -s apps/web/webapp/index.html && -d apps/web/webapp/bundles ]]
 python3 -B "$overlay/check-static-cohort.py" apps/web/webapp/index.html
+# 带小人的构建必须同时交付全部站姿和单次动作；缺图不作为可发布候选。
+for asset in "$overlay/media/tavern-characters/v1/"*.{png,webp}; do
+    cmp -- "$asset" "apps/web/webapp/media/tavern-characters/v1/${asset##*/}"
+done
 printf 'Review the static release output: %s/apps/web/webapp\n' "$source"

@@ -1,0 +1,146 @@
+/* 昵称仍是原生资料按钮，小人另起一行，不移动头像或未读标记。 */
+.mx_TavernSenderWithCharacter {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+}
+
+.mx_TavernSprite {
+    position: relative;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    color: inherit;
+    cursor: pointer;
+    vertical-align: middle;
+    touch-action: pan-y;
+}
+
+.mx_TavernSprite img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    pointer-events: none;
+    user-select: none;
+}
+
+.mx_TavernSprite:focus-visible {
+    outline: 2px solid var(--cpd-color-border-focused);
+    outline-offset: 1px;
+}
+
+/* 房名可省略，但小人不挤占更多菜单和未读数；窄侧栏保留房名。 */
+.mx_RoomListItemView:has(.mx_TavernRoomCharacters) {
+    container: tavern-room-row / inline-size;
+}
+
+.mx_TavernRoomLabel {
+    display: flex;
+    gap: var(--cpd-space-1x);
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.mx_TavernRoomLabel_name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mx_TavernRoomCharacters {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+}
+
+.mx_TavernRoomCharacters_count {
+    padding-inline: 2px;
+    font-size: 10px;
+    color: var(--cpd-color-text-secondary);
+}
+
+@container tavern-room-row (max-width: 235px) {
+    .mx_TavernRoomCharacters {
+        display: none;
+    }
+}
+
+.mx_TavernPersonAvatar {
+    display: inline-grid;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+}
+
+.mx_TavernCharacterPicker {
+    padding: var(--cpd-space-3x);
+    margin-block-start: var(--cpd-space-4x);
+    min-width: 0;
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    border-radius: 8px;
+}
+
+.mx_TavernCharacterPicker legend {
+    padding-inline: var(--cpd-space-2x);
+    font-weight: 600;
+}
+
+.mx_TavernCharacterPicker p {
+    margin-block: 0 var(--cpd-space-3x);
+    color: var(--cpd-color-text-secondary);
+}
+
+.mx_TavernCharacterPicker_grid {
+    display: grid;
+    gap: var(--cpd-space-2x);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 103px), 1fr));
+}
+
+.mx_TavernCharacterPicker_item {
+    display: grid;
+    justify-items: center;
+    gap: var(--cpd-space-1x);
+    padding: var(--cpd-space-1x);
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    border-radius: 8px;
+}
+
+.mx_TavernCharacterPicker_item[data-selected="true"] {
+    border-color: var(--cpd-color-border-focused);
+}
+
+.mx_TavernCharacterPicker_item label {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--cpd-space-1x);
+    cursor: pointer;
+    font-size: 13px;
+}
+
+.mx_TavernCharacterPicker_actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--cpd-space-2x);
+    align-items: center;
+    margin-block-start: var(--cpd-space-3x);
+}
+
+.mx_TavernCharacterPicker_actions button {
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    color: var(--cpd-color-text-primary);
+    background: var(--cpd-color-bg-subtle-secondary);
+    padding: var(--cpd-space-1x) var(--cpd-space-2x);
+    border-radius: 6px;
+}
+
+.mx_TavernCharacterPicker_actions button:disabled {
+    opacity: 0.55;
+}
