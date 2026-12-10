@@ -80,7 +80,207 @@ def startup(source):
 ''',
         relative,
     )
+    data = replace_once(
+        data,
+        "        preparePlatform,\n        loadConfig,",
+        "        preparePlatform,\n        canStartTavernSsoWithoutUi,\n        loadConfig,",
+        relative,
+    )
+    data = replace_once(
+        data,
+        "        extractErrorMessageFromError,",
+        "        extractErrorMessageFromError,\n        getEarlyTavernErrorMessage,",
+        relative,
+    )
+    data = replace_once(
+        data,
+        "    // Now perform the next stage of initialisation.",
+        "    let earlyTavernErrorMessage: string | undefined;\n"
+        "    // Now perform the next stage of initialisation.",
+        relative,
+    )
+    data = replace_once(
+        data,
+        "        // now that the config is ready, try to persist logs",
+        """        // 正常访客首页直接沿用原生登录判断；确实要渲染时才初始化语言和主题。
+        if (
+            supportedBrowser &&
+            !getPendingTavernInvite() &&
+            (await loadConfigPromise.then(() => true, () => false)) &&
+            canStartTavernSsoWithoutUi()
+        ) {
+            let uiReady: Promise<void> | undefined;
+            const prepareUi = (): Promise<void> =>
+                (uiReady ??= (async () => {
+                    const logs = setupLogStorage();
+                    const theme = loadTheme();
+                    const language = loadLanguage();
+                    await settled(theme, language);
+                    await loadPlugins();
+                    await theme;
+                    await language;
+                    await settled(logs);
+                })());
+            try {
+                await loadApp(parsedUrl.params, prepareUi);
+            } catch (error) {
+                // 配置发现等原生启动异常仍走原错误页，并先补齐其语言与主题。
+                await settled(prepareUi());
+                earlyTavernErrorMessage = getEarlyTavernErrorMessage(error);
+                throw error;
+            }
+            return;
+        }
+
+        // now that the config is ready, try to persist logs""",
+        relative,
+    )
+    data = replace_once(
+        data,
+        '            extractErrorMessageFromError(err, _t("error|app_launch_unexpected_error")),',
+        '            earlyTavernErrorMessage || extractErrorMessageFromError(err, _t("error|app_launch_unexpected_error")),',
+        relative,
+    )
     return relative, data
+
+
+def startup_ui(source):
+    """首访延后语言和房间界面；沿用原生会话检查、配置发现与登录回跳。"""
+    init = WEB + "vector/init.tsx"
+    data = replace_once(
+        source_file(source, init),
+        'import { type URLParams } from "./url_utils.ts";',
+        'import { type URLParams } from "./url_utils.ts";\n'
+        'import { UserFriendlyError } from "../i18n/UserFriendlyError";\n'
+        'import { TAVERN_ORIGIN } from "../utils/tavern-invite/pending";',
+        init,
+    )
+    data = replace_once(
+        data,
+        "export async function loadLanguage(): Promise<void> {",
+        """/** 只允许普通 Tavern 网页首页提前走登录；登录回跳、PWA 和插件配置保留原启动顺序。 */
+export function canStartTavernSsoWithoutUi(): boolean {
+    const config = SdkConfig.get();
+    return (
+        window.location.href === TAVERN_ORIGIN + "/" &&
+        !window.electron &&
+        !window.matchMedia("(display-mode: standalone)").matches &&
+        config.sso_redirect_options?.immediate === true &&
+        !config.modules?.length &&
+        !config.bug_report_endpoint_url
+    );
+}
+
+/** 提前登录的错误可能早于语言包，显示时重取该错误的当前语种。 */
+export function getEarlyTavernErrorMessage(error: unknown): string | undefined {
+    return error instanceof UserFriendlyError ? error.translateForCurrentLocale() : undefined;
+}
+
+/** 浏览器地区码匹配上游实际发布的中文包，不覆盖用户手选语言。 */
+function normalizeTavernLanguage(language: string): string[] {
+    const keys = getNormalizedLanguageKeys(language);
+    if (!/^zh(?:-|$)/i.test(language)) return keys;
+    const traditional = /-(?:hant|tw|hk|mo)(?:-|$)/i.test(language);
+    return [...new Set([traditional ? "zh-hant" : "zh-hans", ...keys])];
+}
+
+export async function loadLanguage(): Promise<void> {""",
+        init,
+    )
+    data = replace_once(
+        data,
+        "        langs = getLanguagesFromBrowser().flatMap(getNormalizedLanguageKeys);",
+        "        langs = getLanguagesFromBrowser().flatMap(\n"
+        "            window.location.origin === TAVERN_ORIGIN ? normalizeTavernLanguage : getNormalizedLanguageKeys,\n"
+        "        );",
+        init,
+    )
+    data = replace_once(
+        data,
+        "export async function loadApp(urlParams: URLParams): Promise<void> {",
+        "export async function loadApp(urlParams: URLParams, prepareUi?: () => Promise<void>): Promise<void> {",
+        init,
+    )
+    data = replace_once(
+        data,
+        "    const app = await module.loadApp(urlParams, setWindowMatrixChat);",
+        "    const app = await module.loadApp(urlParams, setWindowMatrixChat, prepareUi);",
+        init,
+    )
+
+    app = WEB + "vector/app.tsx"
+    app_data = source_file(source, app)
+    app_data = replace_once(app_data, 'import MatrixChat from "../components/structures/MatrixChat";',
+                            'import type MatrixChat from "../components/structures/MatrixChat";', app)
+    for dependency in (
+        'import { ModuleApi } from "../modules/Api";\n',
+        'import { RoomView } from "../components/structures/RoomView";\n',
+        'import RoomAvatar from "../components/views/avatars/RoomAvatar";\n',
+        'import { ModuleNotificationDecoration } from "../modules/components/ModuleNotificationDecoration";\n',
+    ):
+        app_data = replace_once(app_data, dependency, "", app)
+    app_data = replace_once(
+        app_data,
+        """export async function loadApp(urlParams: URLParams, matrixChatRef: React.Ref<MatrixChat>): Promise<ReactElement> {
+    // XXX: This lives here because certain components import so many things that importing it in a sensible place (eg.
+    // the builtins module or init.tsx) causes a circular dependency.
+    ModuleApi.instance.builtins.setComponents({
+        roomView: RoomView,
+        roomAvatar: RoomAvatar,
+        notificationDecoration: ModuleNotificationDecoration,
+    });
+""",
+        """/** prepareUi 仅由普通 Tavern 首页传入；回跳和其它入口保持完整启动。 */
+export async function loadApp(
+    urlParams: URLParams,
+    matrixChatRef: React.Ref<MatrixChat>,
+    prepareUi?: () => Promise<void>,
+): Promise<ReactElement> {
+    // 普通路径保留原生组件注册顺序；首访跳登录时不引入房间界面。
+    const chatUi = prepareUi ? undefined : await import("../utils/tavern-invite/ChatUi");
+    chatUi?.registerChatUi();
+    if (prepareUi) {
+        const [storedOwner] = await Lifecycle.getStoredSessionOwner();
+        if (storedOwner) await prepareUi();
+    }
+""",
+        app,
+    )
+    app_data = replace_once(
+        app_data,
+        "    const defaultDeviceName =\n",
+        """    await prepareUi?.();
+    const ui = chatUi ?? (await import("../utils/tavern-invite/ChatUi"));
+    if (!chatUi) ui.registerChatUi();
+    const ChatView = ui.MatrixChat;
+
+    const defaultDeviceName =
+""",
+        app,
+    )
+    app_data = replace_once(app_data, "            <MatrixChat\n", "            <ChatView\n", app)
+
+    friendly = WEB + "i18n/UserFriendlyError.ts"
+    friendly_data = replace_once(
+        source_file(source, friendly),
+        "    public readonly translatedMessage: string;",
+        """    public readonly translatedMessage: string;
+    private readonly translateMessage: () => string;
+
+    /** 现有调用仍读构造时的文案；只有延迟初始化语言的启动错误会在显示时重译。 */
+    public translateForCurrentLocale(): string {
+        return this.translateMessage();
+    }""",
+        friendly,
+    )
+    friendly_data = replace_once(
+        friendly_data,
+        "        this.translatedMessage = _t(message, substitutionVariables);",
+        "        this.translateMessage = () => _t(message, substitutionVariables);\n"
+        "        this.translatedMessage = this.translateForCurrentLocale();",
+        friendly,
+    )
+    return (init, data), (app, app_data), (friendly, friendly_data)
 
 
 def ready_view(source):
@@ -607,6 +807,7 @@ def timeline_characters(source):
         tile_data,
         "        // Interaction slots.",
         '''        const sender = baseSender &&
+            !eventTileSnapshot.sender.isEmote &&
             this.context.timelineRenderingType === TimelineRenderingType.Room &&
             eventTileRenderState.root.shape === "Room" && this.props.layout !== Layout.IRC
             ? withTavernMessageCharacter(MatrixClientPeg.safeGet(), this.props.mxEvent, baseSender)
@@ -721,12 +922,12 @@ def plan(source):
     directory = source / WEB / "utils/tavern-invite"
     if directory.exists() or directory.is_symlink():
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
-    replacements = dict([startup(source), ready_view(source), invite_dialog(source), room_header(source),
+    replacements = dict([startup(source), *startup_ui(source), ready_view(source), invite_dialog(source), room_header(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *timeline_characters(source), character_settings(source)])
     room_list_characters(source, replacements)
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_bytes()
-                 for name in ("pending.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
+                 for name in ("pending.ts", "ChatUi.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
                               "SakanaRoomContext.tsx", "WechatBinding.tsx", "TavernCharacters.tsx",
                               "TavernCharacterProfile.ts")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。

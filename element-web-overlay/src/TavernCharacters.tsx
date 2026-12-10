@@ -206,7 +206,7 @@ export function withTavernMessageCharacter(
     return (
         <div className="mx_TavernSenderWithCharacter">
             {sender}
-            <PersonSprite client={client} userId={userId} name={event.sender?.name ?? userId} size={32}
+            <PersonSprite client={client} userId={userId} name={event.sender?.name ?? userId} size={20}
                 autoUntil={live && live.id === event.getId() ? live.until : undefined} />
         </div>
     );

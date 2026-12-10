@@ -1,5 +1,5 @@
 /** 只在当前标签页保留待处理邀请；不可把邀请交给 Element 路由、日志或登录回调。 */
-const TAVERN_ORIGIN = "https://tavern.pingxingxian.space";
+export const TAVERN_ORIGIN = "https://tavern.pingxingxian.space";
 const ENTRY_FRAGMENT = "#/tavern-invite/";
 const RETURN_FRAGMENT = "#/tavern-invite-return/";
 const MAIN_HANDOFF = "https://pingxingxian.space/tavern/invite#";

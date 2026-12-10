@@ -1,9 +1,13 @@
-/* 昵称仍是原生资料按钮，小人另起一行，不移动头像或未读标记。 */
+/* 小人与原生昵称同行；昵称过长按原样省略，不把小人挤到下一行。 */
 .mx_TavernSenderWithCharacter {
     display: inline-flex;
-    flex-direction: column;
-    align-items: flex-start;
+    align-items: center;
+    gap: var(--cpd-space-1x);
     min-width: 0;
+}
+
+.mx_TavernSenderWithCharacter > .mx_DisambiguatedProfile {
+    min-inline-size: 0;
 }
 
 .mx_TavernSprite {
