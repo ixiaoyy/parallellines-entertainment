@@ -23,7 +23,7 @@ class EntryAssets(HTMLParser):
             if match and match[2] == "bundle.js":
                 self.scripts.append(attrs["src"])
         if tag == "link" and "stylesheet" in (attrs.get("rel") or "").lower().split():
-            href = attrs.get("href") or ""
+            href = attrs.get("href") or attrs.get("data-tavern-style") or ""
             match = ASSET.fullmatch(href)
             if match and match[2].endswith(".css"):
                 self.stylesheets.append(href)

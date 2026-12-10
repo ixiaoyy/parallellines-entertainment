@@ -2,6 +2,7 @@
 """Check/apply the narrowly scoped group chat overlay to a disposable official Element checkout."""
 
 import argparse
+import base64
 from pathlib import Path
 import re
 import subprocess
@@ -42,7 +43,8 @@ def startup(source):
         data,
         'import { parseAppUrl } from "./url_utils";',
         'import { parseAppUrl } from "./url_utils";\n'
-        'import { getPendingTavernInvite, setupTavernInviteCapture } from "../utils/tavern-invite/pending";',
+        'import { getPendingTavernInvite, setupTavernInviteCapture } from "../utils/tavern-invite/pending";\n'
+        'import { tryFreshTavernSso } from "../utils/tavern-invite/FreshTavernSso";',
         relative,
     )
     data = replace_once(
@@ -78,6 +80,15 @@ def startup(source):
         return;
     }
 ''',
+        relative,
+    )
+    data = replace_once(
+        data,
+        "    if (shouldPolyFillIntlSegmenter()) {",
+        """    // 无会话首页先并行探测原生登录入口，不加载 init、房间界面或语言包。
+    if (supportedBrowser && (await tryFreshTavernSso())) return;
+
+    if (shouldPolyFillIntlSegmenter()) {""",
         relative,
     )
     data = replace_once(
@@ -197,6 +208,39 @@ export async function loadLanguage(): Promise<void> {""",
     )
     data = replace_once(
         data,
+        """export async function loadTheme(): Promise<void> {
+    return setTheme();
+}""",
+        """/** 渲染原生界面前启用同一构建的基础样式；直接登录路径不会调用这里。 */
+export async function loadTheme(): Promise<void> {
+    const styles = document.querySelectorAll<HTMLLinkElement>("link[data-tavern-style]");
+    await Promise.all(
+        Array.from(styles, (link) => new Promise<void>((resolve, reject) => {
+            const clear = (): void => {
+                window.clearTimeout(deadline);
+                link.removeEventListener("load", onLoad);
+                link.removeEventListener("error", onError);
+            };
+            const onLoad = (): void => {
+                clear();
+                resolve();
+            };
+            const onError = (): void => {
+                clear();
+                reject(new Error("Tavern base stylesheet could not be loaded"));
+            };
+            const deadline = window.setTimeout(onError, 12_000);
+            link.addEventListener("load", onLoad);
+            link.addEventListener("error", onError);
+            link.href = link.dataset.tavernStyle!;
+        })),
+    );
+    return setTheme();
+}""",
+        init,
+    )
+    data = replace_once(
+        data,
         "export async function loadApp(urlParams: URLParams): Promise<void> {",
         "export async function loadApp(urlParams: URLParams, prepareUi?: () => Promise<void>): Promise<void> {",
         init,
@@ -205,6 +249,13 @@ export async function loadLanguage(): Promise<void> {""",
         data,
         "    const app = await module.loadApp(urlParams, setWindowMatrixChat);",
         "    const app = await module.loadApp(urlParams, setWindowMatrixChat, prepareUi);",
+        init,
+    )
+    data = replace_once(
+        data,
+        "    getRoot().render(app);",
+        "    // 正在跳转时保留公开首帧，直到浏览器真正离开此页。\n"
+        "    if (app) getRoot().render(app);",
         init,
     )
 
@@ -235,7 +286,7 @@ export async function loadApp(
     urlParams: URLParams,
     matrixChatRef: React.Ref<MatrixChat>,
     prepareUi?: () => Promise<void>,
-): Promise<ReactElement> {
+): Promise<ReactElement | null> {
     // 普通路径保留原生组件注册顺序；首访跳登录时不引入房间界面。
     const chatUi = prepareUi ? undefined : await import("../utils/tavern-invite/ChatUi");
     chatUi?.registerChatUi();
@@ -244,6 +295,12 @@ export async function loadApp(
         if (storedOwner) await prepareUi();
     }
 """,
+        app,
+    )
+    app_data = replace_once(
+        app_data,
+        "        if (redirecting) {\n            return <React.Fragment />;\n        }",
+        "        if (redirecting) {\n            return prepareUi ? null : <React.Fragment />;\n        }",
         app,
     )
     app_data = replace_once(
@@ -281,6 +338,84 @@ export async function loadApp(
         friendly,
     )
     return (init, data), (app, app_data), (friendly, friendly_data)
+
+
+def opening_frame(source):
+    """首个 HTML 只显示公开品牌框架，不等待全站 CSS 或创建假的房间入口。"""
+    target = WEB + "vector/index.html"
+    data = source_file(source, target)
+    # 复用锁定版本原生站点图标，首帧不另外发起图标请求。
+    icon = git(source, "show", f"{REVISION}:apps/web/res/vector-icons/24.png")
+    if not icon.startswith(b"\x89PNG\r\n\x1a\n") or len(icon) > 4096:
+        raise ValueError("unexpected Element opening frame icon")
+    icon_url = "data:image/png;base64," + base64.b64encode(icon).decode("ascii")
+    data = replace_once(
+        data,
+        '           <link rel="stylesheet" href="<%= file %>">',
+        '           <link rel="stylesheet" data-tavern-style="<%= file %>">',
+        target,
+    )
+    data = replace_once(
+        data,
+        """    <% for (const tag of htmlWebpackPlugin.tags.headTags) {
+        let path = tag.attributes && tag.attributes.href;
+        if (path && path.includes("/Inter/")) { %>
+            <link rel="preload" as="font" href="<%= path %>" crossorigin="anonymous"/>
+        <% }
+    } %>""",
+        """    <style>
+      #tavern-opening-frame {
+        color-scheme: light dark;
+        min-block-size: 100%;
+        background: Canvas;
+        color: CanvasText;
+        font: 600 16px/1.4 system-ui, sans-serif;
+      }
+      #tavern-opening-frame header {
+        box-sizing: border-box;
+        display: flex;
+        min-block-size: 56px;
+        align-items: center;
+        gap: 10px;
+        padding-inline: 16px;
+        border-block-end: 1px solid color-mix(in srgb, CanvasText 15%, Canvas);
+      }
+    </style>""",
+        target,
+    )
+    data = replace_once(
+        data,
+        '    <div id="matrixchat" style="height: 100%;" class="notranslate"></div>',
+        f"""    <div id="matrixchat" style="height: 100%;" class="notranslate">
+      <div id="tavern-opening-frame">
+        <header>
+          <img src="{icon_url}" width="24" height="24" alt="">
+          <span lang="zh-CN">多人聊天</span>
+        </header>
+      </div>
+    </div>""",
+        target,
+    )
+    data = replace_once(data, '<script src="<%= file %>"></script>', '<script defer src="<%= file %>"></script>', target)
+    # 隐藏的编辑器图标没有 DOM 读写入口；保留正常组件自己的图标加载。
+    prefetch = re.search(
+        r"    <!-- Legacy supporting Prefetch images -->\n(?:    <img [^\n]+\n){6}\n", data,
+    )
+    if not prefetch:
+        raise ValueError(f"upstream context changed: {target}: legacy prefetch")
+    return target, replace_once(data, prefetch[0], "", target)
+
+
+def deferred_right_panel(source):
+    """三个原生调用方只在自己的右侧面板出现时加载；左侧和消息区不等待该分块。"""
+    for name in ("RoomView.tsx", "SpaceRoomView.tsx", "UserView.tsx"):
+        target = WEB + "components/structures/" + name
+        yield target, replace_once(
+            source_file(source, target),
+            'import RightPanel from "./RightPanel";',
+            'import RightPanel from "../../utils/tavern-invite/DeferredRightPanel";',
+            target,
+        )
 
 
 def ready_view(source):
@@ -922,12 +1057,14 @@ def plan(source):
     directory = source / WEB / "utils/tavern-invite"
     if directory.exists() or directory.is_symlink():
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
-    replacements = dict([startup(source), *startup_ui(source), ready_view(source), invite_dialog(source), room_header(source),
+    replacements = dict([startup(source), *startup_ui(source), opening_frame(source), *deferred_right_panel(source),
+                         ready_view(source), invite_dialog(source), room_header(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *timeline_characters(source), character_settings(source)])
     room_list_characters(source, replacements)
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_bytes()
-                 for name in ("pending.ts", "ChatUi.ts", "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
+                 for name in ("pending.ts", "FreshTavernSso.ts", "ChatUi.ts", "DeferredRightPanel.tsx",
+                              "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
                               "SakanaRoomContext.tsx", "WechatBinding.tsx", "TavernCharacters.tsx",
                               "TavernCharacterProfile.ts")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。

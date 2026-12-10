@@ -151,6 +151,11 @@ function freshPending(): PendingInvite | undefined {
     return pending;
 }
 
+/** 启动捷径不接管邀请；包括尚未收到主站回跳、不能交给兑换界面的邀请。 */
+export function hasTavernInviteInProgress(): boolean {
+    return freshPending() !== undefined;
+}
+
 /** 未收到匹配主站回跳的真实 TOKEN 不进入 Element 的兑换界面。 */
 export function getPendingTavernInvite(): PendingInvite | undefined {
     const active = freshPending();
