@@ -31,3 +31,11 @@ HTML 内置原生站点图标和页面标题，不包含账号、房间名或消
 单次隔离 Chromium 对照：使用真实公网配置和探测响应，将线上入口脚本替换为候选逻辑，并在请求发出时拦截单点登录导航。HTML 响应头至发起登录由 5.35 秒降至 2.10 秒；导航开始至发起登录分别为 7.39 秒、3.94 秒（HTML 边缘缓存分别为 `REVALIDATED`、`HIT`）。候选四个探测在约 1 毫秒内全部发出，回跳地址与原生一致，未请求语言包。此记录不代表正式构建、线上冷启动或登录完成；发布验收仍需在完整静态产物上验证冷启动至发起登录，以及真实回跳和已有会话恢复。
 
 合并验证基础样式延后及匿名版本预加载：隔离 Chromium 保留真实公网配置与 Matrix 响应，替换首入口并拦截实际登录，五次中四次在 HTML 响应头后的 1.37–1.57 秒发出单点登录请求，一次退回原生启动。该结果不能认定为稳定两秒，也没有运行完整 Element 发布构建；发布时仍需验证真实回跳、已有账号及退回路径。
+
+## Build a candidate without touching production
+
+The entertainment repository uses `main`. In **Actions → Build Tavern Element overlay**, run the workflow on `main` to prepare an Element static candidate. A push to `main` also prepares a candidate when its build inputs change. Updates to docs alone, the bridge, Synapse, or bot code do not build Element.
+
+The run summary identifies the requested source revision, downloadable candidate, and archive SHA-256. Build inputs are fingerprinted from the tracked overlay and its recipe plus the pinned upstream Element version and revision. The default action links to an identical, unexpired candidate from a successful run of this workflow on the same repository's `main`; it skips the upstream checkout, dependency installation, build and upload. Other branches can build a fresh review candidate but cannot provide reusable artifacts for `main`. Missing, expiring or unverifiable artifacts trigger a fresh build; use the manual **force_rebuild** option to require one. New builds use the pinned Node/pnpm pair and a lockfile-keyed pnpm store cache. The cache is not a release artifact.
+
+When reusing, download the unchanged **tavern-element-web** artifact from the **previous run linked in the summary**, not the current run. The small build-input marker is metadata only, never part of the deployable archive. Confirm the archive digest and review the complete cohort before a separately authorized production publish. A successful build or reuse is not a live deployment or a sign-in test. The project's existing fixed production operations stay in the main PingX repository; do not rerun Matrix initialization, restart services, or change bridge configuration to publish static files.

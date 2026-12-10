@@ -2,6 +2,8 @@
 
 基于官方 [Element Web](https://github.com/element-hq/element-web) 与 [Synapse](https://github.com/element-hq/synapse) 的独立部署项目，PostgreSQL 保存原生账号和聊天数据。完整使用上游聊天界面、房间、私聊、成员权限和加密流程，不重新实现聊天前后端。
 
+For a static Element-only candidate, use the [static release workflow](element-web-overlay/static-release.md#build-a-candidate-without-touching-production); do not repeat Matrix initialization.
+
 ## 部署边界
 
 - 网页入口：`https://tavern.pingxingxian.space`。

@@ -2,42 +2,77 @@ name: Build Tavern Element overlay
 
 on:
   push:
+    branches: [main]
     paths:
-      - 'element-web-overlay/**'
       - '.github/workflows/element-overlay.yml'
+      - '.github/scripts/element-overlay-release.py'
+      - 'upstream.lock.json'
+      - 'element-web-overlay/apply.py'
+      - 'element-web-overlay/build.sh'
+      - 'element-web-overlay/check-static-cohort.py'
+      - 'element-web-overlay/src/**'
+      - 'element-web-overlay/styles/**'
+      - 'element-web-overlay/media/**'
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Rebuild even when this main revision has identical inputs to an existing candidate
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: element-overlay-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    if: github.repository == 'ixiaoyy/parallellines-entertainment'
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Resolve pinned inputs and check for a reusable candidate
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: python3 -B .github/scripts/element-overlay-release.py
       - uses: actions/checkout@v4
+        if: steps.plan.outputs.reuse != 'true'
         with:
           repository: element-hq/element-web
-          ref: 7001d81efc9ff634e29494d714a986cd514aff74
+          ref: ${{ steps.plan.outputs.upstream_revision }}
           path: upstream-element
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - uses: pnpm/action-setup@v4
+        if: steps.plan.outputs.reuse != 'true'
         with:
           version: '12.14.0'
           package_json_file: upstream-element/package.json
           run_install: false
+      - uses: actions/setup-node@v4
+        if: steps.plan.outputs.reuse != 'true'
+        with:
+          node-version: '22.22.0'
+          cache: pnpm
+          cache-dependency-path: upstream-element/pnpm-lock.yaml
       - name: Install pinned upstream dependencies
+        if: steps.plan.outputs.reuse != 'true'
         working-directory: upstream-element
         run: pnpm install --frozen-lockfile
       - name: Build reviewable Element assets
+        if: steps.plan.outputs.reuse != 'true'
         run: bash element-web-overlay/build.sh upstream-element
       - uses: actions/upload-artifact@v4
+        id: artifact
+        if: steps.plan.outputs.reuse != 'true'
         with:
           name: tavern-element-web
           path: |
@@ -45,3 +80,46 @@ jobs:
             !upstream-element/apps/web/webapp/**/*.map
           if-no-files-found: error
           retention-days: 2
+      - name: Write the build-input marker
+        if: steps.plan.outputs.reuse != 'true' && github.ref == 'refs/heads/main'
+        env:
+          MARKER_NAME: ${{ steps.plan.outputs.marker_name }}
+          CANDIDATE_DIGEST: ${{ steps.artifact.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'marker=%s\nsource=%s\nsha256=%s\n' \
+            "$MARKER_NAME" "$GITHUB_SHA" "$CANDIDATE_DIGEST" > "$RUNNER_TEMP/tavern-element-release.txt"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.reuse != 'true' && github.ref == 'refs/heads/main'
+        with:
+          name: ${{ steps.plan.outputs.marker_name }}
+          path: ${{ runner.temp }}/tavern-element-release.txt
+          if-no-files-found: error
+          retention-days: 2
+      - name: Record the exact candidate to review
+        env:
+          REUSE: ${{ steps.plan.outputs.reuse }}
+          MARKER_NAME: ${{ steps.plan.outputs.marker_name }}
+          PRIOR_ARTIFACT: ${{ steps.plan.outputs.prior_artifact_id }}
+          PRIOR_RUN: ${{ steps.plan.outputs.prior_run_id }}
+          PRIOR_SOURCE: ${{ steps.plan.outputs.prior_source }}
+          PRIOR_DIGEST: ${{ steps.plan.outputs.prior_digest }}
+          BUILT_ARTIFACT: ${{ steps.artifact.outputs.artifact-url }}
+          BUILT_DIGEST: ${{ steps.artifact.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '### Tavern Element static candidate (not deployed)'
+            printf -- '- Requested revision: `%s`\n' "$GITHUB_SHA"
+            echo '- Artifact: `tavern-element-web`'
+            printf -- '- Build-input key: `%s`\n' "${MARKER_NAME#tavern-element-web-key-}"
+            if [[ "$REUSE" == true ]]; then
+              printf -- '- Reused [previous successful candidate](%s/%s/actions/runs/%s/artifacts/%s) from `%s` (all build inputs identical).\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PRIOR_RUN" "$PRIOR_ARTIFACT" "$PRIOR_SOURCE"
+              printf -- '- Artifact digest: `%s`\n' "$PRIOR_DIGEST"
+            else
+              printf -- '- [New candidate](%s)\n- Artifact digest: `sha256:%s`\n' "$BUILT_ARTIFACT" "$BUILT_DIGEST"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
