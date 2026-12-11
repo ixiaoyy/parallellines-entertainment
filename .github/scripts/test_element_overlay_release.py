@@ -37,7 +37,7 @@ class IdentityTest(unittest.TestCase):
 
             git("init", "--quiet")
             for path in release.INPUT_PATHS:
-                write(f"{path}/fixture" if path.endswith(("/media", "/styles", "/src")) else path, "fixture")
+                write(f"{path}/fixture" if path.endswith(("/media", "/styles", "/src", "/overlay_patches")) else path, "fixture")
             write("upstream.lock.json", json.dumps({"components": {"element": {
                 "repository": release.UPSTREAM, "version": "v1.12.35", "revision": "a" * 40,
             }}}))
@@ -47,7 +47,7 @@ class IdentityTest(unittest.TestCase):
             write("element-web-overlay/static-release.md", "docs only")
             self.assertEqual(commit_identity(), (upstream, original))
 
-            write("element-web-overlay/src/fixture", "changed source")
+            write("element-web-overlay/overlay_patches/fixture", "changed patch source")
             self.assertNotEqual(commit_identity(), (upstream, original))
 
 

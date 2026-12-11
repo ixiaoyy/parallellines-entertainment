@@ -18,6 +18,7 @@ INPUT_PATHS = (
     WORKFLOW,
     ".github/scripts/element-overlay-release.py",
     "element-web-overlay/apply.py",
+    "element-web-overlay/overlay_patches",
     "element-web-overlay/build.sh",
     "element-web-overlay/check-static-cohort.py",
     "element-web-overlay/src",
