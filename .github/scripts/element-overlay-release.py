@@ -53,7 +53,8 @@ def build_identity(root: Path, revision: str) -> tuple[str, str]:
         if not any(item == name or item.startswith(name + b"/") for item in tracked):
             raise ValueError(f"missing tracked build input: {path}")
     lock_identity = json.dumps(
-        [UPSTREAM, upstream_revision, locked["version"]], ensure_ascii=True
+        [UPSTREAM, upstream_revision, locked["version"], os.getenv("VITE_UMAMI_ANALYTICS_ENABLED") == "true"],
+        ensure_ascii=True
     ).encode("ascii")
     return upstream_revision, hashlib.sha256(b"tavern-static-v1\0" + lock_identity + tree).hexdigest()
 

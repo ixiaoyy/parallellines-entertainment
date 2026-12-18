@@ -1,5 +1,6 @@
 """Startup, login and initial rendering patches."""
 import base64
+import os
 import re
 
 from .common import REVISION, WEB, git, replace_once, source_file
@@ -7,6 +8,20 @@ from .common import REVISION, WEB, git, replace_once, source_file
 def startup(source):
     relative = WEB + "vector/index.ts"
     data = source_file(source, relative)
+    if os.getenv("VITE_UMAMI_ANALYTICS_ENABLED") == "true":
+        # 授权、房间和邀请地址在任何 URL 改写之前就排除，不加载统计域脚本。
+        data = replace_once(
+            data, 'require("./localstorage-fix");',
+            '''if (location.href === "https://tavern.pingxingxian.space/" ||
+    location.href === "https://tavern.pingxingxian.space/#/home") {
+    const script = document.createElement("script");
+    script.src = "https://stats.pingxingxian.space/pingx.js";
+    script.async = true;
+    script.referrerPolicy = "no-referrer";
+    document.head.append(script);
+}
+require("./localstorage-fix");''', relative,
+        )
     data = replace_once(
         data,
         'import { parseAppUrl } from "./url_utils";',
