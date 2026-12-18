@@ -11,6 +11,11 @@ html[data-tavern-simple-mode="true"] {
         box-sizing: border-box;
     }
 
+    /* 隐藏“验证此设备 / 安全备份 / 桌面通知”等左上角打扰弹窗；切回完整版或进入设置仍可手动操作。 */
+    .mx_ToastContainer {
+        display: none !important;
+    }
+
     /* 顶栏去噪：隐藏话题串与音视频通话图标，保留群名、成员、搜索与房间信息。 */
     .mx_RoomView:not(.mx_RoomView_inCall) .mx_RoomHeader {
         [data-testid="threads-button"],
