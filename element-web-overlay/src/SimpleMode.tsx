@@ -1,5 +1,5 @@
-import React, { type FormEvent, type JSX, useEffect, useRef, useState } from "react";
-import { EventType, Preset, Visibility, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
+import React, { type FormEvent, type JSX, useEffect, useState } from "react";
+import { EventType, GuestAccess, HistoryVisibility, Preset, Visibility, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
 
 import Modal from "../../Modal";
 import BaseDialog from "../../components/views/dialogs/BaseDialog";
@@ -11,8 +11,7 @@ import createRoom from "../../createRoom";
 import { getCurrentLanguage } from "../../languageHandler";
 import SettingsStore from "../../settings/SettingsStore";
 import { SettingLevel } from "../../settings/SettingLevel";
-import { TavernRoomInviteTabs } from "./InviteTabs";
-import { isTavernClient } from "./RoomInvites";
+import { isTavernClient, TavernInviteControls } from "./RoomInvites";
 
 const BUBBLE_DEFAULT_KEY = "tavern_bubble_default_v1";
 
@@ -35,7 +34,7 @@ function ensureDefaultBubbleLayout(): void {
     }
 }
 
-/** 极简一键建群弹窗：只需填群名，默认私密加密，建好后直接衔接发链接与拉 AI 角色。 */
+/** 创建仅限成员的普通群；不修改旧群或私聊的加密设置。 */
 function QuickCreateGroupDialog({
     client,
     parentSpace,
@@ -49,7 +48,6 @@ function QuickCreateGroupDialog({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [createdRoomId, setCreatedRoomId] = useState<string | null>(null);
-    const requestIds = useRef(new Map<string, string>());
 
     const submit = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -58,13 +56,26 @@ function QuickCreateGroupDialog({
         setBusy(true);
         setError("");
         try {
+            // 服务端若强制加密，停止这次创建，不把加密群误当成免设备验证的普通群。
+            if (await client.doesServerForceEncryptionForPreset(Preset.PrivateChat)) {
+                setError(translated("站点当前要求新群启用加密，暂时不能创建普通群。", "This server requires encryption, so a regular group cannot be created."));
+                return;
+            }
+            // 私密预设的访客规则随服务器而定；普通群明确只接受有账号的受邀成员。
+            const noGuests = {
+                type: EventType.RoomGuestAccess,
+                state_key: "",
+                content: { guest_access: GuestAccess.Forbidden },
+            };
             if (parentSpace) {
-                // 从空间建群仍走原生关联流程；只简化表单并固定为私密加密群聊。
+                // 保留原生空间关联；受邀者加入后才能读到从加入时起的记录。
                 const roomId = await createRoom(client, {
                     name: trimmed,
                     parentSpace,
                     guestAccess: false,
-                    encryption: true,
+                    createOpts: { initial_state: [noGuests] },
+                    encryption: false,
+                    historyVisibility: HistoryVisibility.Joined,
                     spinner: false,
                     inlineErrors: true,
                 });
@@ -73,13 +84,15 @@ function QuickCreateGroupDialog({
             } else {
                 const created = await client.createRoom({
                     name: trimmed,
+                    // 原生私密预设仍限制为邀请加入；不启用端到端加密。
                     preset: Preset.PrivateChat,
                     visibility: Visibility.Private,
                     initial_state: [
+                        noGuests,
                         {
-                            type: EventType.RoomEncryption,
+                            type: EventType.RoomHistoryVisibility,
                             state_key: "",
-                            content: { algorithm: "m.megolm.v1.aes-sha2" },
+                            content: { history_visibility: HistoryVisibility.Joined },
                         },
                     ],
                 });
@@ -104,19 +117,11 @@ function QuickCreateGroupDialog({
                 onFinished={onFinished}
             >
                 <div className="mx_Dialog_content mx_TavernQuickCreate_done">
-                    <TavernRoomInviteTabs
-                        client={client}
-                        roomId={createdRoomId}
-                        eligible={true}
-                        busy={busy}
-                        requestIds={requestIds.current}
-                        onBusyChange={setBusy}
-                        onRoleFinished={() => onFinished()}
-                    >
-                        <p className="mx_TavernQuickCreate_hint">
-                            {translated("如需按昵称搜站内好友，关闭后点右上角「邀请」即可。", "Close this dialog and click Invite in the room header to search friends.")}
-                        </p>
-                    </TavernRoomInviteTabs>
+                    {/* 普通群不满足现有 AI 角色的加密房间条件，这里只提供站内邀请。 */}
+                    <TavernInviteControls client={client} roomId={createdRoomId} />
+                    <p className="mx_TavernQuickCreate_hint">
+                        {translated("按昵称搜好友，可进入群聊后点右上角「邀请」。普通群暂不支持邀请 AI 角色。", "Use Invite in the room header to find friends by name. AI roles are not available in regular groups.")}
+                    </p>
                     <div className="mx_TavernQuickCreate_footer">
                         <AccessibleButton kind="secondary" element="button" type="button" onClick={onFinished}>
                             {translated("稍后再拉，先进入群聊", "Start chatting")}
@@ -145,8 +150,8 @@ function QuickCreateGroupDialog({
                 </label>
                 <p className="mx_TavernQuickCreate_hint">
                     {translated(
-                        "默认创建私密群聊，建好后可直接复制链接发给熟人，也可以拉 AI 角色一起聊。",
-                        "Creates a private group ready for invite links and AI roles.",
+                        "群聊仅限成员。换浏览器用同一账号登录就能看记录；普通群不启用端到端加密，服务器可以读取消息。",
+                        "Only members can read this chat. Sign in with the same account to see your history in another browser. Messages are not end-to-end encrypted and can be read by the server.",
                     )}
                 </p>
                 {error && <p className="mx_TavernInviteLinkPanel_error" role="alert">{error}</p>}

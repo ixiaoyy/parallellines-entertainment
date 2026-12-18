@@ -13,6 +13,7 @@ from overlay_patches.rooms import (
 )
 from overlay_patches.simple_discovery import profile_shortcuts, public_directory
 from overlay_patches.simple_lists import compose_menu, search_settings, section_creation
+from overlay_patches.simple_settings import account_settings, appearance_settings, security_settings, user_settings_dialog
 from overlay_patches.startup import deferred_right_panel, opening_frame, ready_view, startup, startup_ui
 
 
@@ -30,9 +31,11 @@ def plan(source):
                          quiet_device_status(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *search_settings(source), *compose_menu(source), *public_directory(source), *profile_shortcuts(source),
+                         user_settings_dialog(source), *appearance_settings(source), security_settings(source),
                          *timeline_characters(source), character_settings(source)])
     room_list_characters(source, replacements)
     section_creation(replacements)
+    account_settings(source, replacements)
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_bytes()
                  for name in ("pending.ts", "FreshTavernSso.ts", "ChatUi.ts", "DeferredRightPanel.tsx",
                               "InviteTabs.tsx", "SimpleMode.tsx", "RoomInvites.tsx", "FluxFunding.tsx",
