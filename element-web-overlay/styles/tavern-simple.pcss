@@ -17,10 +17,18 @@ html[data-tavern-simple-mode="true"] {
     }
 
     /* 隐藏探索公开房间指南针入口与“显示 Matrix 房间 / 添加新服务器”下拉，避免小白看到陌生服务器概念。 */
+    [data-testid="room-list-search"] + button,
+    [data-testid="room-list-search"] > button:nth-of-type(2),
     [data-testid="explore-rooms-button"],
     .mx_LeftPanel button[aria-label*="探索"],
+    .mx_LeftPanel button[aria-label*="房间目录"],
+    .mx_LeftPanel button[aria-label*="公共房间"],
     .mx_LeftPanel button[aria-label*="Explore" i],
+    .mx_LeftPanel button[aria-label*="Room directory" i],
     .mx_NetworkDropdown,
+    .mx_SpotlightDialog .mx_SpotlightDialog_networkDropdown,
+    .mx_SpotlightDialog .mx_Dropdown,
+    .mx_SpotlightDialog [aria-haspopup="listbox"],
     .mx_SpotlightDialog_otherSearches {
         display: none !important;
     }
