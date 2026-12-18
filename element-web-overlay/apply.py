@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from overlay_patches.common import OVERLAY, REVISION, WEB, git, source_file
-from overlay_patches.quiet_chat import quiet_device_status, room_information, simple_chat_copy
+from overlay_patches.quiet_chat import quiet_device_status, quiet_session_prompt, room_information, simple_chat_copy
 from overlay_patches.rooms import (
     character_settings, invite_dialog, role_profile_header,
     room_list_characters, room_list_wechat, space_panel, timeline_characters,
@@ -28,7 +28,7 @@ def plan(source):
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), *startup_ui(source), opening_frame(source), *deferred_right_panel(source),
                          ready_view(source), invite_dialog(source), room_information(source), *simple_chat_copy(source),
-                         quiet_device_status(source),
+                         quiet_device_status(source), quiet_session_prompt(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *search_settings(source), *compose_menu(source), *public_directory(source), *profile_shortcuts(source),
                          user_settings_dialog(source), *appearance_settings(source), security_settings(source),

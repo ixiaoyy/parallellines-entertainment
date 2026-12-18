@@ -45,6 +45,33 @@ def simple_chat_copy(source):
         yield relative, data
 
 
+def quiet_session_prompt(source):
+    """本站不发当前浏览器验证催促；原设备状态、主动验证和恢复流程仍由 Element 管理。"""
+    target = WEB + "device-listener/DeviceListenerCurrentDevice.ts"
+    data = replace_once(
+        source_file(source, target),
+        'import { isSecretStorageBeingAccessed } from "../SecurityManager";',
+        'import { isSecretStorageBeingAccessed } from "../SecurityManager";\n'
+        'import { TAVERN_ORIGIN } from "../utils/tavern-invite/pending";',
+        target,
+    )
+    data = replace_once(
+        data,
+        '        if (this.deviceState === "verify_this_session") {\n            setTimeout(',
+        '        if (globalThis.location?.origin !== TAVERN_ORIGIN && this.deviceState === "verify_this_session") {\n'
+        '            setTimeout(',
+        target,
+    )
+    return target, replace_once(
+        data,
+        '        if (newState === "ok" || this.dismissedThisDeviceToast) {',
+        '        // 不更改设备信任状态；只阻止本站例行验证提示进入 Toast 队列。\n'
+        '        const quietSession = globalThis.location?.origin === TAVERN_ORIGIN && newState === "verify_this_session";\n'
+        '        if (newState === "ok" || this.dismissedThisDeviceToast || quietSession) {',
+        target,
+    )
+
+
 def quiet_device_status(source):
     """只隐藏已可阅读消息的日常验证状态；真正无法显示或有安全异常时仍保持原提醒。"""
     relative = WEB + "viewmodels/room/timeline/event-tile/EventTileE2eState.ts"
