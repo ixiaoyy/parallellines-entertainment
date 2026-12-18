@@ -14,6 +14,7 @@ on:
       - 'element-web-overlay/src/**'
       - 'element-web-overlay/styles/**'
       - 'element-web-overlay/media/**'
+      - 'synapse-modules/tavern_invites.py'
   workflow_dispatch:
     inputs:
       force_rebuild:
@@ -30,11 +31,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  scope:
+    if: github.repository == 'ixiaoyy/parallellines-entertainment' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      element: ${{ steps.scope.outputs.element }}
+      invites: ${{ steps.scope.outputs.invites }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Determine Element and Synapse invite changes independently
+        id: scope
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          [[ "$BEFORE_SHA" =~ ^[a-f0-9]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]
+          timeout 30 git fetch --no-tags --depth=1 origin "$BEFORE_SHA"
+          # 只用锁定前后提交的路径；架构、角色、微信桥不借用邀请模块的发布动作。
+          git diff --name-only --no-renames -z "$BEFORE_SHA" "$GITHUB_SHA" -- | python3 -c '
+          import sys
+          paths = set(sys.stdin.buffer.read().split(b"\0"))
+          front = any(p.startswith(b"element-web-overlay/") or p in (b"upstream.lock.json",
+                      b".github/workflows/element-overlay.yml", b".github/scripts/element-overlay-release.py") for p in paths)
+          print("element=" + str(front).lower())
+          print("invites=" + str(b"synapse-modules/tavern_invites.py" in paths).lower())
+          ' >> "$GITHUB_OUTPUT"
+
   build:
     # 自动发布启用后，主站任务负责构建；手动候选仍保留，不构建两遍。
+    needs: scope
     if: >-
-      github.repository == 'ixiaoyy/parallellines-entertainment' &&
-      (github.event_name != 'push' || vars.TAVERN_AUTO_DEPLOY != 'true')
+      always() && github.repository == 'ixiaoyy/parallellines-entertainment' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (needs.scope.result == 'success' && needs.scope.outputs.element == 'true' && vars.TAVERN_AUTO_DEPLOY != 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -129,17 +162,21 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   dispatch:
+    needs: scope
     if: >-
       github.repository == 'ixiaoyy/parallellines-entertainment' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      vars.TAVERN_AUTO_DEPLOY == 'true'
+      vars.TAVERN_AUTO_DEPLOY == 'true' &&
+      (needs.scope.outputs.element == 'true' || needs.scope.outputs.invites == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
     steps:
-      - name: Request the static-only build and release at this exact commit
+      - name: Request only the changed components at this exact commit
         env:
           GH_TOKEN: ${{ secrets.TAVERN_WORKFLOW_DISPATCH_TOKEN }}
+          DEPLOY_ELEMENT: ${{ needs.scope.outputs.element }}
+          DEPLOY_INVITES: ${{ needs.scope.outputs.invites }}
         shell: bash
         run: |
           set -euo pipefail
@@ -147,4 +184,4 @@ jobs:
           # 本仓令牌只触发主站工作流；生产 SSH 凭据不进入这个仓库或触发任务。
           timeout 30s gh workflow run tavern-deploy.yml --repo ixiaoyy/ParallelLines --ref main \
             -f entertainment_ref="$GITHUB_SHA" -f source_push_run="$GITHUB_RUN_ID" \
-            -f deploy_element=true -f deploy_synapse_invites=false
+            -f deploy_element="$DEPLOY_ELEMENT" -f deploy_synapse_invites="$DEPLOY_INVITES"
