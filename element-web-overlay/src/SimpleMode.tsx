@@ -13,30 +13,10 @@ import { SettingLevel } from "../../settings/SettingLevel";
 import { TavernRoomInviteTabs } from "./InviteTabs";
 import { isTavernClient } from "./RoomInvites";
 
-const SIMPLE_MODE_KEY = "tavern_simple_mode";
 const BUBBLE_DEFAULT_KEY = "tavern_bubble_default_v1";
-const SIMPLE_MODE_EVENT = "tavern-simple-mode-changed";
 
 function translated(zh: string, en: string): string {
     return /^zh(?:[-_]|$)/i.test(getCurrentLanguage()) ? zh : en;
-}
-
-function readSimpleMode(): boolean {
-    try {
-        return window.localStorage.getItem(SIMPLE_MODE_KEY) !== "0";
-    } catch {
-        return true;
-    }
-}
-
-function writeSimpleMode(enabled: boolean): void {
-    try {
-        window.localStorage.setItem(SIMPLE_MODE_KEY, enabled ? "1" : "0");
-    } catch {
-        // 浏览器禁用存储时仅在当前会话生效。
-    }
-    document.documentElement.dataset.tavernSimpleMode = enabled ? "true" : "false";
-    window.dispatchEvent(new CustomEvent(SIMPLE_MODE_EVENT, { detail: enabled }));
 }
 
 /** 首次进入默认启用气泡布局；若用户已在账号或设备中选过其他布局，则尊重用户选择。 */
@@ -166,9 +146,8 @@ function QuickCreateGroupDialog({
     );
 }
 
-/** 简洁模式壳：默认隐藏 Space 栏（三栏变两栏）、启用气泡布局，并在左下角提供建群/设置/模式切换。 */
+/** 本站固定精简界面：两栏布局、气泡消息、去噪弹窗，并在左下角提供建群/设置/主站快捷入口。 */
 export function TavernSimpleModeShell({ client }: { client: MatrixClient }): JSX.Element | null {
-    const [simpleMode, setSimpleMode] = useState<boolean>(readSimpleMode);
     const active = isTavernClient(client);
 
     useEffect(() => {
@@ -176,19 +155,9 @@ export function TavernSimpleModeShell({ client }: { client: MatrixClient }): JSX
             delete document.documentElement.dataset.tavernSimpleMode;
             return;
         }
-        document.documentElement.dataset.tavernSimpleMode = simpleMode ? "true" : "false";
+        document.documentElement.dataset.tavernSimpleMode = "true";
         ensureDefaultBubbleLayout();
-    }, [active, simpleMode]);
-
-    useEffect(() => {
-        const onChanged = (event: Event): void => {
-            if (event instanceof CustomEvent && typeof event.detail === "boolean") {
-                setSimpleMode(event.detail);
-            }
-        };
-        window.addEventListener(SIMPLE_MODE_EVENT, onChanged);
-        return () => window.removeEventListener(SIMPLE_MODE_EVENT, onChanged);
-    }, []);
+    }, [active]);
 
     if (!active) return null;
 
@@ -199,21 +168,6 @@ export function TavernSimpleModeShell({ client }: { client: MatrixClient }): JSX
     const openSettings = (): void => {
         dis.dispatch({ action: Action.ViewUserSettings });
     };
-
-    if (!simpleMode) {
-        return (
-            <div className="mx_TavernSimpleDock mx_TavernSimpleDock--compact">
-                <button
-                    type="button"
-                    className="mx_TavernSimpleDock_btn"
-                    onClick={() => writeSimpleMode(true)}
-                    title={translated("切换回简洁两栏界面", "Switch back to simple 2-column view")}
-                >
-                    {translated("简洁模式", "Simple mode")}
-                </button>
-            </div>
-        );
-    }
 
     return (
         <nav className="mx_TavernSimpleDock" aria-label={translated("快捷操作", "Quick actions")}>
@@ -234,14 +188,6 @@ export function TavernSimpleModeShell({ client }: { client: MatrixClient }): JSX
             >
                 {translated("主站", "Home")}
             </a>
-            <button
-                type="button"
-                className="mx_TavernSimpleDock_btn"
-                onClick={() => writeSimpleMode(false)}
-                title={translated("展开完整 Element 界面（含空间栏与高级功能）", "Switch to full Element interface")}
-            >
-                {translated("完整版", "Full")}
-            </button>
         </nav>
     );
 }
