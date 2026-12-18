@@ -16,12 +16,27 @@ html[data-tavern-simple-mode="true"] {
         display: none !important;
     }
 
+    /* 隐藏探索公开房间指南针入口与“显示 Matrix 房间 / 添加新服务器”下拉，避免小白看到陌生服务器概念。 */
+    [data-testid="explore-rooms-button"],
+    .mx_LeftPanel button[aria-label*="探索"],
+    .mx_LeftPanel button[aria-label*="Explore" i],
+    .mx_NetworkDropdown,
+    .mx_SpotlightDialog_otherSearches {
+        display: none !important;
+    }
+
     /* 顶栏去噪：隐藏话题串与音视频通话图标，保留群名、成员、搜索与房间信息。 */
     .mx_RoomView:not(.mx_RoomView_inCall) .mx_RoomHeader {
         [data-testid="threads-button"],
         .mx_RoomHeader_button--call,
-        .mx_RoomHeader_button--video {
-            display: none;
+        .mx_RoomHeader_button--video,
+        button[aria-label*="视频通话"],
+        button[aria-label*="语音通话"],
+        button[aria-label*="发起通话"],
+        button[aria-label*="话题"],
+        button[aria-label*="call" i],
+        button[aria-label*="thread" i] {
+            display: none !important;
         }
     }
 
