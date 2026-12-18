@@ -62,12 +62,26 @@ def quiet_session_prompt(source):
         '            setTimeout(',
         target,
     )
-    return target, replace_once(
+    yield target, replace_once(
         data,
         '        if (newState === "ok" || this.dismissedThisDeviceToast) {',
         '        // 不更改设备信任状态；只阻止本站例行验证提示进入 Toast 队列。\n'
         '        const quietSession = globalThis.location?.origin === TAVERN_ORIGIN && newState === "verify_this_session";\n'
         '        if (newState === "ok" || this.dismissedThisDeviceToast || quietSession) {',
+        target,
+    )
+
+    # 所有房间共用这个入口。只丢弃验证催促，不清空共用同一键的密钥恢复提醒。
+    target = WEB + "toasts/SetupEncryptionToast.tsx"
+    entry = "export const showToast = (state: DeviceStateForToast): void => {"
+    yield target, replace_once(
+        source_file(source, target),
+        entry,
+        entry + '\n'
+        '    if (state === "verify_this_session") return;\n'
+        '    showEncryptionNotice(state);\n'
+        '};\n\n'
+        'const showEncryptionNotice = (state: DeviceStateForToast): void => {',
         target,
     )
 

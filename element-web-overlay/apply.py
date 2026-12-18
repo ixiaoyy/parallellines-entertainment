@@ -28,7 +28,7 @@ def plan(source):
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), *startup_ui(source), opening_frame(source), *deferred_right_panel(source),
                          ready_view(source), invite_dialog(source), room_information(source), *simple_chat_copy(source),
-                         quiet_device_status(source), quiet_session_prompt(source),
+                         quiet_device_status(source), *quiet_session_prompt(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *search_settings(source), *compose_menu(source), *public_directory(source), *profile_shortcuts(source),
                          user_settings_dialog(source), *appearance_settings(source), security_settings(source),
