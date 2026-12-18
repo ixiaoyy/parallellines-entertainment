@@ -1,35 +1,7 @@
-/* 简洁模式：三栏变两栏、顶栏与输入框去噪、左下角快捷条、极简一键建群弹窗。 */
+/* 简洁模式：保留原生侧栏，简化聊天室和建群表单。 */
 html[data-tavern-simple-mode="true"] {
-    /* 隐藏最左侧 Space 空间栏，桌面端呈现类微信两栏结构。 */
-    .mx_SpacePanel {
-        display: none !important;
-    }
-
-    /* 为左下角快捷条留出底部呼吸空间，不遮挡最底一条会话。 */
-    .mx_LeftPanel {
-        padding-block-end: 52px;
-        box-sizing: border-box;
-    }
-
-    /* 隐藏“验证此设备 / 安全备份 / 桌面通知”等左上角打扰弹窗；切回完整版或进入设置仍可手动操作。 */
+    /* 隐藏左上角的日常提示；设备和备份操作仍可从设置进入。 */
     .mx_ToastContainer {
-        display: none !important;
-    }
-
-    /* 隐藏探索公开房间指南针入口与“显示 Matrix 房间 / 添加新服务器”下拉，避免小白看到陌生服务器概念。 */
-    [data-testid="room-list-search"] + button,
-    [data-testid="room-list-search"] > button:nth-of-type(2),
-    [data-testid="explore-rooms-button"],
-    .mx_LeftPanel button[aria-label*="探索"],
-    .mx_LeftPanel button[aria-label*="房间目录"],
-    .mx_LeftPanel button[aria-label*="公共房间"],
-    .mx_LeftPanel button[aria-label*="Explore" i],
-    .mx_LeftPanel button[aria-label*="Room directory" i],
-    .mx_NetworkDropdown,
-    .mx_SpotlightDialog .mx_SpotlightDialog_networkDropdown,
-    .mx_SpotlightDialog .mx_Dropdown,
-    .mx_SpotlightDialog [aria-haspopup="listbox"],
-    .mx_SpotlightDialog_otherSearches {
         display: none !important;
     }
 
@@ -57,53 +29,27 @@ html[data-tavern-simple-mode="true"] {
     }
 }
 
-/* 左下角悬浮快捷条（建群 / 设置 / 主站）。 */
-.mx_TavernSimpleDock {
-    position: fixed;
-    inset-block-end: 10px;
-    inset-inline-start: 10px;
-    z-index: 40;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 7px;
-    border: 1px solid var(--cpd-color-border-interactive-secondary);
-    border-radius: 999px;
-    background: var(--cpd-color-bg-canvas-default);
-    box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+/* 与工作台袋子同节奏：先静置约 4 秒，每 6 秒轻晃一次，最多 6 轮。 */
+.tavern-life-pack {
+    transform: rotate(-9deg);
 }
 
-.mx_TavernSimpleDock_btn {
-    appearance: none;
-    border: 0;
-    border-radius: 999px;
-    padding: 5px 10px;
-    background: transparent;
-    color: var(--cpd-color-text-secondary);
-    font: var(--cpd-font-body-sm-semibold);
-    text-decoration: none;
-    cursor: pointer;
-    white-space: nowrap;
-
-    &:hover {
-        background: var(--cpd-color-bg-subtle-secondary);
-        color: var(--cpd-color-text-primary);
+@media (prefers-reduced-motion: no-preference) {
+    .tavern-life-pack {
+        animation: tavern-life-pack-sway 6s ease-in-out 6;
     }
 
-    &:focus-visible {
-        outline: 2px solid var(--cpd-color-border-focused);
-        outline-offset: 1px;
+    .mx_TavernParallelLife:is(:hover, :focus-within) .tavern-life-pack {
+        animation-play-state: paused;
     }
 }
 
-.mx_TavernSimpleDock_btn--primary {
-    background: var(--cpd-color-bg-action-primary-rest);
-    color: var(--cpd-color-text-on-solid-primary);
-
-    &:hover {
-        background: var(--cpd-color-bg-action-primary-hovered);
-        color: var(--cpd-color-text-on-solid-primary);
-    }
+@keyframes tavern-life-pack-sway {
+    0%, 62%, 87%, 100% { transform: rotate(-9deg); }
+    66% { transform: translateY(1px) rotate(-14deg); }
+    70% { transform: translateY(-2px) rotate(6deg); }
+    74% { transform: rotate(-13deg); }
+    80% { transform: translateY(-1px) rotate(-4deg); }
 }
 
 /* 极简一键建群弹窗 */

@@ -567,14 +567,15 @@ def role_profile_header(source):
 
 
 def space_panel(source):
-    """在主页后挂载许愿树，底部保留跨站导航，两者均不改变原有空间选择。"""
+    """保留导航顺序及收起逻辑，仅将本站的创建空间位置换为平行人生。"""
     relative = WEB + "components/views/spaces/SpacePanel.tsx"
     data = source_file(source, relative)
     data = replace_once(
         data,
         'import QuickSettingsButton from "./QuickSettingsButton";',
         'import QuickSettingsButton from "./QuickSettingsButton";\n'
-        'import { TavernSiteLinks, TavernWishTree } from "../../../utils/tavern-invite/SiteLinks";',
+        'import { TavernParallelLife, TavernSiteLinks, TavernWishTree } from "../../../utils/tavern-invite/SiteLinks";\n'
+        'import { isTavernClient } from "../../../utils/tavern-invite/RoomInvites";',
         relative,
     )
     data = replace_once(
@@ -592,6 +593,18 @@ def space_panel(source):
         '                    <Component selected={activeSpace === key} isPanelCollapsed={isPanelCollapsed} />\n'
         '                    {key === MetaSpace.Home && <TavernWishTree client={sdkContext.client!} isPanelCollapsed={isPanelCollapsed} />}\n'
         '                </React.Fragment>;',
+        relative,
+    )
+    data = replace_once(
+        data,
+        '''                {shouldShowComponent(UIComponent.CreateSpaces) && (
+                    <CreateSpaceButton isPanelCollapsed={isPanelCollapsed} setPanelCollapsed={setPanelCollapsed} />
+                )}''',
+        '''                {sdkContext.client && isTavernClient(sdkContext.client) ? (
+                    <TavernParallelLife isPanelCollapsed={isPanelCollapsed} />
+                ) : shouldShowComponent(UIComponent.CreateSpaces) && (
+                    <CreateSpaceButton isPanelCollapsed={isPanelCollapsed} setPanelCollapsed={setPanelCollapsed} />
+                )}''',
         relative,
     )
     return relative, data

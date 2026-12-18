@@ -1,5 +1,5 @@
 import React, { type FormEvent, type JSX, useEffect, useRef, useState } from "react";
-import { EventType, Preset, Visibility, type MatrixClient } from "matrix-js-sdk/src/matrix";
+import { EventType, Preset, Visibility, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
 
 import Modal from "../../Modal";
 import BaseDialog from "../../components/views/dialogs/BaseDialog";
@@ -7,6 +7,7 @@ import AccessibleButton from "../../components/views/elements/AccessibleButton";
 import dis from "../../dispatcher/dispatcher";
 import { Action } from "../../dispatcher/actions";
 import { type ViewRoomPayload } from "../../dispatcher/payloads/ViewRoomPayload";
+import createRoom from "../../createRoom";
 import { getCurrentLanguage } from "../../languageHandler";
 import SettingsStore from "../../settings/SettingsStore";
 import { SettingLevel } from "../../settings/SettingLevel";
@@ -37,9 +38,11 @@ function ensureDefaultBubbleLayout(): void {
 /** 极简一键建群弹窗：只需填群名，默认私密加密，建好后直接衔接发链接与拉 AI 角色。 */
 function QuickCreateGroupDialog({
     client,
+    parentSpace,
     onFinished,
 }: {
     client: MatrixClient;
+    parentSpace?: Room | null;
     onFinished: () => void;
 }): JSX.Element {
     const [name, setName] = useState("");
@@ -55,24 +58,38 @@ function QuickCreateGroupDialog({
         setBusy(true);
         setError("");
         try {
-            const created = await client.createRoom({
-                name: trimmed,
-                preset: Preset.PrivateChat,
-                visibility: Visibility.Private,
-                initial_state: [
-                    {
-                        type: EventType.RoomEncryption,
-                        state_key: "",
-                        content: { algorithm: "m.megolm.v1.aes-sha2" },
-                    },
-                ],
-            });
-            setCreatedRoomId(created.room_id);
-            dis.dispatch<ViewRoomPayload>({
-                action: Action.ViewRoom,
-                room_id: created.room_id,
-                metricsTrigger: undefined,
-            });
+            if (parentSpace) {
+                // 从空间建群仍走原生关联流程；只简化表单并固定为私密加密群聊。
+                const roomId = await createRoom(client, {
+                    name: trimmed,
+                    parentSpace,
+                    guestAccess: false,
+                    encryption: true,
+                    spinner: false,
+                    inlineErrors: true,
+                });
+                if (!roomId) throw new Error("No group room was created");
+                setCreatedRoomId(roomId);
+            } else {
+                const created = await client.createRoom({
+                    name: trimmed,
+                    preset: Preset.PrivateChat,
+                    visibility: Visibility.Private,
+                    initial_state: [
+                        {
+                            type: EventType.RoomEncryption,
+                            state_key: "",
+                            content: { algorithm: "m.megolm.v1.aes-sha2" },
+                        },
+                    ],
+                });
+                setCreatedRoomId(created.room_id);
+                dis.dispatch<ViewRoomPayload>({
+                    action: Action.ViewRoom,
+                    room_id: created.room_id,
+                    metricsTrigger: undefined,
+                });
+            }
         } catch {
             setError(translated("建群失败，请稍后重试。", "Could not create the group. Please try again."));
         } finally {
@@ -146,48 +163,31 @@ function QuickCreateGroupDialog({
     );
 }
 
-/** 本站固定精简界面：两栏布局、气泡消息、去噪弹窗，并在左下角提供建群/设置/主站快捷入口。 */
+/** 从会话创建入口打开快捷表单；有父空间时保留群聊与该空间的关联。 */
+export function openTavernQuickCreateGroup(client: MatrixClient, parentSpace?: Room | null): void {
+    Modal.createDialog(QuickCreateGroupDialog, { client, parentSpace });
+}
+
+/** 仅本站会话使用直白的创建菜单文案；按钮仍按原有创建权限展示。 */
+export function tavernConversationLabels(): { directMessage: string; groupChat: string } {
+    return {
+        directMessage: translated("发起私聊", "Start a direct message"),
+        groupChat: translated("新建群聊", "New group chat"),
+    };
+}
+
+/** 标记本站界面并沿用首次气泡布局偏好；实际入口由原生导航和会话列表承载。 */
 export function TavernSimpleModeShell({ client }: { client: MatrixClient }): JSX.Element | null {
     const active = isTavernClient(client);
 
     useEffect(() => {
-        if (!active) {
-            delete document.documentElement.dataset.tavernSimpleMode;
-            return;
-        }
+        if (!active) return;
         document.documentElement.dataset.tavernSimpleMode = "true";
         ensureDefaultBubbleLayout();
+        return () => {
+            delete document.documentElement.dataset.tavernSimpleMode;
+        };
     }, [active]);
 
-    if (!active) return null;
-
-    const openQuickCreate = (): void => {
-        Modal.createDialog(QuickCreateGroupDialog, { client });
-    };
-
-    const openSettings = (): void => {
-        dis.dispatch({ action: Action.ViewUserSettings });
-    };
-
-    return (
-        <nav className="mx_TavernSimpleDock" aria-label={translated("快捷操作", "Quick actions")}>
-            <button
-                type="button"
-                className="mx_TavernSimpleDock_btn mx_TavernSimpleDock_btn--primary"
-                onClick={openQuickCreate}
-            >
-                {translated("+ 建群", "+ Group")}
-            </button>
-            <button type="button" className="mx_TavernSimpleDock_btn" onClick={openSettings}>
-                {translated("设置", "Settings")}
-            </button>
-            <a
-                className="mx_TavernSimpleDock_btn"
-                href="https://pingxingxian.space/"
-                rel="noopener noreferrer"
-            >
-                {translated("主站", "Home")}
-            </a>
-        </nav>
-    );
+    return null;
 }

@@ -1,7 +1,6 @@
 import React, { type JSX } from "react";
 import classNames from "classnames";
 import { type MatrixClient } from "matrix-js-sdk/src/matrix";
-import { HomeSolidIcon } from "@vector-im/compound-design-tokens/assets/web/icons";
 import { Text } from "@vector-im/compound-web";
 
 import { SpaceButton } from "../../components/views/spaces/SpaceTreeLevel";
@@ -54,6 +53,37 @@ export function TavernWishTree({ client, isPanelCollapsed }: { client: MatrixCli
     );
 }
 
+/** 在原新建空间的位置打开平行人生，新标签页保留当前会话。 */
+export function TavernParallelLife({ isPanelCollapsed }: { isPanelCollapsed: boolean }): JSX.Element {
+    return (
+        <li className={classNames("mx_SpaceItem", "mx_TavernParallelLife", { collapsed: isPanelCollapsed })}
+            role="treeitem" aria-selected={false}>
+            <SpaceButton
+                data-testid="tavern-parallel-life"
+                isNarrow={isPanelCollapsed}
+                size="32px"
+                label={translated("平行人生", "Parallel Life")}
+                onClick={() => window.open("https://pingxingxian.space/parallel-life", "_blank", "noopener,noreferrer")}
+                icon={
+                    <svg className="tavern-life-pack" viewBox="0 0 32 32" aria-hidden="true">
+                        <rect x="6.5" y="2.25" width="19" height="27.5" rx="1" fill="#ef80ab" stroke="#a64270" strokeWidth=".65" />
+                        <path d="M7 3h18v3H7zm0 23h18v3H7z" fill="#bdddfa" />
+                        <path d="M9.5 3v3m3-3v3m4-3v3m3-3v3m3-3v3m-13 20v3m3-3v3m4-3v3m3-3v3m3-3v3"
+                            fill="none" stroke="#f7f5ff" strokeWidth=".85" />
+                        <ellipse cx="16" cy="16" rx="7.6" ry="8.1" fill="#ffc7d7" />
+                        <path d="M10.7 16.1l.2-4.4a.75.75 0 0 1 1.2-.5l2.9 2.2a9 9 0 0 1 2 0l2.9-2.2a.75.75 0 0 1 1.2.5l.2 4.4c1.1 2.6-.8 5.1-5.3 5.1s-6.4-2.5-5.3-5.1z"
+                            fill="#fff4e8" />
+                        <path d="M13.5 17.3h.15m4.7 0h.15m-2.6 1.45h.35" stroke="#874455" strokeWidth="1.2" strokeLinecap="round" />
+                        <path d="M16 8.5c-2.8-2.2-4.3-.4-3.6.8.6.9 2.2.4 3.6-.3 1.4.7 3 1.2 3.6.3.7-1.2-.8-3-3.6-.8z" fill="#4a93dd" />
+                        <path d="M18.8 21.7c-.5-2 1.4-2.5 2.5-1.6 1.2-.6 2.2.5 1.7 1.8-.4 1.2-2.2 2-2.5 1.9-.5-.1-1.4-1.1-1.7-2.1z" fill="#db4976" />
+                        <path d="m20 19.8 1.2.4.5-.9.3 1.3" fill="none" stroke="#5c8647" strokeWidth=".75" strokeLinecap="round" />
+                    </svg>
+                }
+            />
+        </li>
+    );
+}
+
 /** 本站侧栏保留主站入口并直接展示友链；折叠时仅隐藏文字，不改变链接行为。 */
 export function TavernSiteLinks({
     isPanelCollapsed = false,
@@ -72,7 +102,11 @@ export function TavernSiteLinks({
         <>
             <a href="https://pingxingxian.space/" className={linkClass} style={linkStyle}
                 aria-label={homeLabel} title={homeLabel} data-testid="tavern-site-link-main">
-                <HomeSolidIcon aria-hidden="true" />
+                {/* 站内会话主页用房子，独立站点的入口用跳转箭头。 */}
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M11 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5m-6-8h6v6m0-6-9 9" />
+                </svg>
                 {!isPanelCollapsed && <Text className="mx_QuickSettingsButton_label" as="span" size="md">{homeLabel}</Text>}
             </a>
             {TAVERN_SITE_LINKS.map((item) => {
