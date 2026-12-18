@@ -14,7 +14,8 @@ def invite_dialog(source):
         data,
         'import CopyableText from "../elements/CopyableText";',
         'import CopyableText from "../elements/CopyableText";\n'
-        'import { isTavernClient, TavernInviteControls, tavernInviteHelp } from "../../../utils/tavern-invite/RoomInvites";\n'
+        'import { isTavernClient, tavernInviteHelp } from "../../../utils/tavern-invite/RoomInvites";\n'
+        'import { TavernRoomInviteTabs } from "../../../utils/tavern-invite/InviteTabs";\n'
         'import { inviteOtherTavernMembersLabel, isPaidTavernRole, matchesPaidTavernRoleSearch,\n'
         '    TAVERN_PAID_ROLES, TavernPaidRoleFunding } from "../../../utils/tavern-invite/FluxFunding";',
         relative,
@@ -30,6 +31,24 @@ def invite_dialog(source):
         return TAVERN_PAID_ROLES.filter((role) =>
             role.mxid === this.state.filterText.trim() || this.state.targets.some((member) => member.userId.trim() === role.mxid)
         );
+    }
+
+    private get tavernPrivateRoomId(): string | undefined {
+        if (!isRoomInvite(this.props)) return undefined;
+        const client = MatrixClientPeg.safeGet();
+        const room = client.getRoom(this.props.roomId);
+        const userId = client.getSafeUserId();
+        if (
+            isTavernClient(client) &&
+            room &&
+            !room.isSpaceRoom() &&
+            room.getJoinRule() === JoinRule.Invite &&
+            room.getMyMembership() === KnownMembership.Join &&
+            room.canInvite(userId)
+        ) {
+            return this.props.roomId;
+        }
+        return undefined;
     }
 
     private onPaidRoleInviteComplete = (mxid: string): void => {
@@ -273,18 +292,27 @@ def invite_dialog(source):
     )
     data = replace_once(
         data,
-        '                <p className="mx_InviteDialog_helpText">{helpText}</p>\n',
-        '                <p className="mx_InviteDialog_helpText">{helpText}</p>\n'
-        "                {tavernInviteRoom && <TavernInviteControls client={cli} roomId={tavernInviteRoom} />}\n",
-        relative,
-    )
-    data = replace_once(
-        data,
         '                <div className="mx_InviteDialog_content">{this.renderMainTab()}</div>',
-        '''                {/* 原生内容区会截断；只在并列付费表单时允许纵向滚动。 */}
-                <div className="mx_InviteDialog_content" style={this.selectedPaidRoles.length > 1 ? { overflowY: "auto" } : undefined}>
-                    {this.renderMainTab()}
-                </div>''',
+        '''                {/* 合格私密房改为 3 标签分流：发链接拉人 / 搜站内好友 / 拉 AI 角色。 */}
+                {this.tavernPrivateRoomId ? (
+                    <div className="mx_InviteDialog_content mx_TavernInviteDialog_content">
+                        <TavernRoomInviteTabs
+                            client={MatrixClientPeg.safeGet()}
+                            roomId={this.tavernPrivateRoomId}
+                            eligible={!!MatrixClientPeg.safeGet().getRoom(this.tavernPrivateRoomId)?.hasEncryptionStateEvent()}
+                            busy={this.state.busy}
+                            requestIds={this.paidRoleRequestIds}
+                            onBusyChange={this.onPaidRoleInviteBusyChange}
+                            onRoleFinished={this.onPaidRoleInviteComplete}
+                        >
+                            {this.renderMainTab()}
+                        </TavernRoomInviteTabs>
+                    </div>
+                ) : (
+                    <div className="mx_InviteDialog_content" style={this.selectedPaidRoles.length > 1 ? { overflowY: "auto" } : undefined}>
+                        {this.renderMainTab()}
+                    </div>
+                )}''',
         relative,
     )
     return relative, data

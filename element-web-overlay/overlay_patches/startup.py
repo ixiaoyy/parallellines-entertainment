@@ -393,7 +393,8 @@ def ready_view(source):
         data,
         'import { MatrixClientPeg } from "../../MatrixClientPeg";',
         'import { MatrixClientPeg } from "../../MatrixClientPeg";\n'
-        'import { TavernInviteGate } from "../../utils/tavern-invite/RoomInvites";',
+        'import { TavernInviteGate } from "../../utils/tavern-invite/RoomInvites";\n'
+        'import { TavernSimpleModeShell } from "../../utils/tavern-invite/SimpleMode";',
         relative,
     )
     data = replace_once(
@@ -420,6 +421,7 @@ def ready_view(source):
                                 currentRoomId={this.state.currentRoomId}
                             />
                             <TavernInviteGate client={client} />
+                            <TavernSimpleModeShell client={client} />
                         </>
                     );''',
         relative,

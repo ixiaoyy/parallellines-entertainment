@@ -310,6 +310,40 @@ class InviteContractTest(unittest.IsolatedAsyncioTestCase):
         native.content[invites.EVENT_MARKER] = True
         self.assertEqual(await self.module.check_feature_invite(native, {}), (False, None))
 
+    async def test_multi_use_invite_enforces_limit_retry_and_revoke(self):
+        third = "@third:matrix.pingxingxian.space"
+        created = await self.module.create(INVITER, {"room_id": ROOM, "max_uses": 2})
+        token = created["token"]
+        self.assertEqual(created["max_uses"], 2)
+        record = next(iter(self.module.store.records.values()))
+        self.assertTrue(invites.InviteStore._valid_record(record))
+        self.assertEqual(await self.module.redeem(RECIPIENT, {"token": token}), {"room_id": ROOM})
+        self.assertEqual(await self.module.redeem(OTHER, {"token": token}), {"room_id": ROOM})
+        with self.assertRaises(invites.InviteError) as captured:
+            await self.module.redeem(third, {"token": token})
+        self.assertEqual(captured.exception.status, 404)
+        for _ in range(invites.MAX_RETRIES):
+            self.assertEqual(await self.module.redeem(RECIPIENT, {"token": token}), {"room_id": ROOM})
+        with self.assertRaises(invites.InviteError) as captured:
+            await self.module.redeem(RECIPIENT, {"token": token})
+        self.assertEqual(captured.exception.status, 404)
+        self.assertEqual(len(self.module.api.invite_calls), 2)
+
+        # 多人链接部分使用后仍可撤销，阻止后续新成员领取。
+        second = (await self.module.create(INVITER, {"room_id": ROOM, "max_uses": 5}))["token"]
+        self.assertEqual(await self.module.redeem(RECIPIENT, {"token": second}), {"room_id": ROOM})
+        self.assertEqual(await self.module.revoke(INVITER, {"token": second}), {})
+        with self.assertRaises(invites.InviteError) as captured:
+            await self.module.redeem(OTHER, {"token": second})
+        self.assertEqual(captured.exception.status, 404)
+
+    async def test_multi_use_rejects_invalid_max_uses(self):
+        for bad in (0, -1, True, False, "10", 1.5, invites.MAX_USES_PER_LINK + 1):
+            with self.assertRaises(invites.InviteError) as captured:
+                await self.module.create(INVITER, {"room_id": ROOM, "max_uses": bad})
+            self.assertEqual(captured.exception.status, 400)
+            self.assertEqual(captured.exception.errcode, "M_INVALID_PARAM")
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "real flock and dir_fd require Linux")
 class LinuxStoreTest(unittest.TestCase):

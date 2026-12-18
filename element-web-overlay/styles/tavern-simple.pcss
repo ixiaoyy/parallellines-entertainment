@@ -1,0 +1,132 @@
+/* 简洁模式：三栏变两栏、顶栏与输入框去噪、左下角快捷条、极简一键建群弹窗。 */
+html[data-tavern-simple-mode="true"] {
+    /* 隐藏最左侧 Space 空间栏，桌面端呈现类微信两栏结构。 */
+    .mx_SpacePanel {
+        display: none !important;
+    }
+
+    /* 为左下角快捷条留出底部呼吸空间，不遮挡最底一条会话。 */
+    .mx_LeftPanel {
+        padding-block-end: 52px;
+        box-sizing: border-box;
+    }
+
+    /* 顶栏去噪：隐藏话题串与音视频通话图标，保留群名、成员、搜索与房间信息。 */
+    .mx_RoomView:not(.mx_RoomView_inCall) .mx_RoomHeader {
+        [data-testid="threads-button"],
+        .mx_RoomHeader_button--call,
+        .mx_RoomHeader_button--video {
+            display: none;
+        }
+    }
+
+    /* 气泡布局在宽屏下同样保持舒适的阅读宽度。 */
+    .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="bubble"] .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+        .mx_RoomView_MessageList,
+        .mx_TimelineView_tile {
+            padding-inline: max(var(--tavern-room-edge), calc((100% - var(--tavern-room-measure)) / 2));
+        }
+    }
+}
+
+/* 左下角悬浮快捷条（简洁模式：建群 / 设置 / 主站 / 完整版；完整模式：切回简洁模式）。 */
+.mx_TavernSimpleDock {
+    position: fixed;
+    inset-block-end: 10px;
+    inset-inline-start: 10px;
+    z-index: 40;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    border-radius: 999px;
+    background: var(--cpd-color-bg-canvas-default);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
+}
+
+.mx_TavernSimpleDock--compact {
+    opacity: 0.86;
+
+    &:hover {
+        opacity: 1;
+    }
+}
+
+.mx_TavernSimpleDock_btn {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    padding: 5px 10px;
+    background: transparent;
+    color: var(--cpd-color-text-secondary);
+    font: var(--cpd-font-body-sm-semibold);
+    text-decoration: none;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+        background: var(--cpd-color-bg-subtle-secondary);
+        color: var(--cpd-color-text-primary);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--cpd-color-border-focused);
+        outline-offset: 1px;
+    }
+}
+
+.mx_TavernSimpleDock_btn--primary {
+    background: var(--cpd-color-bg-action-primary-rest);
+    color: var(--cpd-color-text-on-solid-primary);
+
+    &:hover {
+        background: var(--cpd-color-bg-action-primary-hovered);
+        color: var(--cpd-color-text-on-solid-primary);
+    }
+}
+
+/* 极简一键建群弹窗 */
+.mx_TavernQuickCreate,
+.mx_TavernQuickCreate_done {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mx_TavernQuickCreate_label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font: var(--cpd-font-body-sm-semibold);
+    color: var(--cpd-color-text-primary);
+}
+
+.mx_TavernQuickCreate_input {
+    box-sizing: border-box;
+    inline-size: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    border-radius: 8px;
+    background: var(--cpd-color-bg-canvas-default);
+    color: var(--cpd-color-text-primary);
+    font: var(--cpd-font-body-md-regular);
+
+    &:focus {
+        outline: 2px solid var(--cpd-color-border-focused);
+        outline-offset: 1px;
+    }
+}
+
+.mx_TavernQuickCreate_hint {
+    margin: 0;
+    color: var(--cpd-color-text-secondary);
+    font: var(--cpd-font-body-sm-regular);
+}
+
+.mx_TavernQuickCreate_actions,
+.mx_TavernQuickCreate_footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

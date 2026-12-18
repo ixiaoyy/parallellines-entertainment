@@ -268,33 +268,32 @@ export function TavernPaidRoleFunding({ client, role, roomId, eligible, disabled
     if (!eligible) return <p role="status">{translated(`${role.shortName} 只能在有邀请权限的私密加密房间启用。`, `${role.shortName} is only available in private encrypted rooms you can invite to.`)}</p>;
 
     return (
-        <section aria-label={role.name} aria-busy={busy}>
-            <p>{translated(role.inviteNoticeZh, role.inviteNoticeEn)}</p>
-            <p>{translated("启用后授权不会自动到期；机器人后续调用仍使用你的钱包和已设置的金额上限。",
-                           "Once active, authorization does not expire automatically. Future calls still use your wallet and the spending limit you set.")}</p>
-            {models ? <>
-                <FluxModelPicker data={models} modelId={modelId} disabled={busy || disabled}
-                    onChange={(id) => { setChoice(id); if (!modelEfforts(id).includes(effort)) setEffortChoice(""); setStatus(""); }} />
-                {modelId && <FluxEffortPicker modelId={modelId} effort={effort} disabled={busy || disabled} onChange={setEffortChoice} />}
-            </> : <FluxModelLoadStatus error={modelError} name={role.shortName} reload={reloadModels} />}
-            <details>
-                <summary>{translated("设置可选上限（美元）", "Set an optional USD limit")}</summary>
-                <label>
-                    {translated("本房间上限（USD）", "Room limit (USD)")}{" "}
-                    <input type="text" inputMode="decimal" value={amount} maxLength={24} disabled={busy || disabled}
-                        aria-invalid={micros === null} onChange={(event) => { setAmount(event.target.value); setStatus(""); }} />
-                </label>
-                {micros === null && <p role="status">{translated("请输入非负金额，最多保留 6 位小数。", "Enter a non-negative amount with up to 6 decimal places.")}</p>}
-            </details>
+        <section className="mx_TavernPaidRoleFunding" aria-label={role.name} aria-busy={busy}>
+            <p className="mx_TavernPaidRoleFunding_note">
+                {translated("邀请免费，后续对话按实际用量扣你的余额，随时可在房间资料里调整。",
+                            "Inviting is free. Future replies are billed to your balance and can be adjusted in room info.")}
+            </p>
+            {!models && <FluxModelLoadStatus error={modelError} name={role.shortName} reload={reloadModels} />}
+            {models && (
+                <details className="mx_TavernPaidRoleFunding_advanced">
+                    <summary>{translated("高级选项（更换模型 / 推理强度 / 消费上限）", "Advanced options (model / reasoning / limit)")}</summary>
+                    <FluxModelPicker data={models} modelId={modelId} disabled={busy || disabled}
+                        onChange={(id) => { setChoice(id); if (!modelEfforts(id).includes(effort)) setEffortChoice(""); setStatus(""); }} />
+                    {modelId && <FluxEffortPicker modelId={modelId} effort={effort} disabled={busy || disabled} onChange={setEffortChoice} />}
+                    <p>
+                        <label>
+                            {translated("本房间上限（USD，留空不限）", "Room limit (USD, optional)")}{" "}
+                            <input type="text" inputMode="decimal" value={amount} maxLength={24} disabled={busy || disabled}
+                                aria-invalid={micros === null} onChange={(event) => { setAmount(event.target.value); setStatus(""); }} />
+                        </label>
+                    </p>
+                    {micros === null && <p role="status">{translated("请输入非负金额，最多保留 6 位小数。", "Enter a non-negative amount with up to 6 decimal places.")}</p>}
+                </details>
+            )}
             <AccessibleButton kind="primary" element="button" type="button" disabled={busy || disabled || !modelId || micros === null} onClick={invite}>
-                {translated(`使用我的 New API 钱包额度邀请 ${role.shortName}`, `Invite ${role.shortName} using my New API wallet balance`)}
+                {translated(`确认拉 ${role.shortName} 进群`, `Invite ${role.shortName}`)}
             </AccessibleButton>
             {status && <p role="status">{status}</p>}
-            <p>
-                <a href={role.originalCard} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-                    {translated("官方下载原卡（PNG）", "Download official original card (PNG)")}
-                </a>
-            </p>
         </section>
     );
 }

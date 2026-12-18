@@ -31,13 +31,15 @@ def plan(source):
     room_list_characters(source, replacements)
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_bytes()
                  for name in ("pending.ts", "FreshTavernSso.ts", "ChatUi.ts", "DeferredRightPanel.tsx",
-                              "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
+                              "InviteTabs.tsx", "SimpleMode.tsx", "RoomInvites.tsx", "FluxFunding.tsx",
+                              "PaidRoles.ts", "SiteLinks.tsx",
                               "SakanaRoomContext.tsx", "SakanaMemoryControl.ts", "TavernRoomNotes.tsx",
                               "WechatBinding.tsx", "TavernCharacters.tsx",
                               "TavernCharacterProfile.ts")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
     for filename, name in (("tavern-room.pcss", "_TavernRoom.pcss"),
-                           ("tavern-characters.pcss", "_TavernCharacters.pcss")):
+                           ("tavern-characters.pcss", "_TavernCharacters.pcss"),
+                           ("tavern-simple.pcss", "_TavernSimple.pcss")):
         style = Path("apps/web/res/css/views/rooms") / name
         additions[style] = (OVERLAY / "styles" / filename).read_bytes()
     # Element 原生构建会复制 res/media；版本目录让旧构建继续使用原来的图。

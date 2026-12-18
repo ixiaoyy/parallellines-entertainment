@@ -449,3 +449,192 @@
 .mx_TavernWechatBinding_route input {
     max-inline-size: 100%;
 }
+
+/* 私密房邀请弹窗 3 标签分流：发链接拉人 / 搜站内好友 / 拉 AI 角色。 */
+.mx_TavernInviteDialog_content {
+    overflow-y: auto;
+}
+
+.mx_TavernInviteTabs {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mx_TavernInviteTabs_bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--cpd-color-bg-subtle-secondary);
+}
+
+.mx_TavernInviteTabs_tab {
+    appearance: none;
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 10px;
+    background: transparent;
+    color: var(--cpd-color-text-secondary);
+    font: var(--cpd-font-body-sm-semibold);
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+        color: var(--cpd-color-text-primary);
+    }
+
+    &[data-active="true"] {
+        background: var(--cpd-color-bg-canvas-default);
+        color: var(--cpd-color-text-primary);
+        box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+    }
+}
+
+.mx_TavernInviteLinkPanel,
+.mx_TavernRoleCards {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.mx_TavernInviteLinkPanel_desc,
+.mx_TavernRoleCards_hint,
+.mx_TavernRoleCards_empty,
+.mx_TavernInviteLinkPanel_meta,
+.mx_TavernPaidRoleFunding_note {
+    margin: 0;
+    color: var(--cpd-color-text-secondary);
+    font: var(--cpd-font-body-sm-regular);
+}
+
+.mx_TavernInviteLinkPanel_modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.mx_TavernInviteLinkPanel_mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font: var(--cpd-font-body-sm-regular);
+    cursor: pointer;
+}
+
+.mx_TavernInviteLinkPanel_actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.mx_TavernInviteLinkPanel_notice,
+.mx_TavernInviteLinkPanel_error {
+    margin: 0;
+    font: var(--cpd-font-body-sm-semibold);
+}
+
+.mx_TavernInviteLinkPanel_error {
+    color: var(--cpd-color-text-critical-primary);
+}
+
+.mx_TavernInviteLinkPanel_issued {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--cpd-color-bg-subtle-secondary);
+}
+
+.mx_TavernInviteLinkPanel_url {
+    box-sizing: border-box;
+    inline-size: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    border-radius: 6px;
+    background: var(--cpd-color-bg-canvas-default);
+    color: var(--cpd-color-text-primary);
+    font: var(--cpd-font-body-sm-regular);
+}
+
+.mx_TavernInviteLinkPanel_revoke,
+.mx_TavernPaidRoleFunding_advanced {
+    font: var(--cpd-font-body-sm-regular);
+    color: var(--cpd-color-text-secondary);
+
+    > summary {
+        cursor: pointer;
+        user-select: none;
+    }
+}
+
+.mx_TavernInviteLinkPanel_revokeBody {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    margin-block-start: 8px;
+
+    label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        flex: 1 1 200px;
+    }
+}
+
+.mx_TavernRoleCard {
+    border: 1px solid var(--cpd-color-border-interactive-secondary);
+    border-radius: 10px;
+    padding: 12px;
+    background: var(--cpd-color-bg-canvas-default);
+}
+
+.mx_TavernRoleCard_header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.mx_TavernRoleCard_info {
+    min-inline-size: 0;
+    flex: 1 1 auto;
+}
+
+.mx_TavernRoleCard_name {
+    display: block;
+    font: var(--cpd-font-body-md-semibold);
+    color: var(--cpd-color-text-primary);
+}
+
+.mx_TavernRoleCard_desc {
+    margin: 2px 0 0;
+    color: var(--cpd-color-text-secondary);
+    font: var(--cpd-font-body-sm-regular);
+}
+
+.mx_TavernRoleCard_badge {
+    flex: none;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--cpd-color-bg-subtle-secondary);
+    color: var(--cpd-color-text-secondary);
+    font: var(--cpd-font-body-xs-semibold);
+}
+
+.mx_TavernRoleCard_body {
+    margin-block-start: 10px;
+    padding-block-start: 10px;
+    border-block-start: 1px solid var(--cpd-color-border-interactive-secondary);
+}
+
+.mx_TavernPaidRoleFunding {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}

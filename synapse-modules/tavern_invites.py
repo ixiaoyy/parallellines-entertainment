@@ -1,4 +1,4 @@
-"""Tavern 一次性邀请；Synapse 负责身份和实际的成员事件。"""
+"""Tavern 私密房邀请链接（支持单次与限次多人）；Synapse 负责身份和实际的成员事件。"""
 
 from __future__ import annotations
 
@@ -38,11 +38,13 @@ MAX_LEDGER_BYTES = 512 * 1024
 MAX_BODY_BYTES = 512
 REQUEST_TIMEOUT = 15
 MAX_RETRIES = 3
-STATES = {"issued", "revoked"} | {
+MAX_USES_PER_LINK = 20
+CLAIM_STATES = {
     f"{kind}:{attempt}"
     for kind in ("claimed", "complete")
     for attempt in range(MAX_RETRIES + 1)
 }
+STATES = {"issued", "revoked"} | CLAIM_STATES
 logger = logging.getLogger(__name__)
 
 
@@ -128,22 +130,38 @@ class InviteStore:
         if not isinstance(records, dict) or len(records) > MAX_RECORDS:
             raise ValueError("Invalid Tavern invitation ledger.")
         for key, value in records.items():
-            if not (
-                DIGEST.fullmatch(key)
-                and isinstance(value, dict)
-                and set(value) == {"inviter", "room_id", "expires_at", "claimant", "status"}
-                and user_id_local(value["inviter"])
-                and room_id_valid(value["room_id"])
-                and type(value["expires_at"]) is int
-                and value["status"] in STATES
-                and (
-                    value["claimant"] is None
-                    if value["status"] in {"issued", "revoked"}
-                    else user_id_local(value["claimant"])
-                )
-            ):
+            if not (DIGEST.fullmatch(key) and self._valid_record(value)):
                 raise ValueError("Invalid Tavern invitation record.")
         return records
+
+    @staticmethod
+    def _valid_record(value):
+        if not (
+            isinstance(value, dict)
+            and user_id_local(value.get("inviter"))
+            and room_id_valid(value.get("room_id"))
+            and type(value.get("expires_at")) is int
+        ):
+            return False
+        keys = set(value)
+        if keys == {"inviter", "room_id", "expires_at", "claimant", "status"}:
+            return value["status"] in STATES and (
+                value["claimant"] is None
+                if value["status"] in {"issued", "revoked"}
+                else user_id_local(value["claimant"])
+            )
+        if keys == {"inviter", "room_id", "expires_at", "max_uses", "status", "claims"}:
+            max_uses = value["max_uses"]
+            claims = value["claims"]
+            return (
+                type(max_uses) is int
+                and 2 <= max_uses <= MAX_USES_PER_LINK
+                and value["status"] in {"issued", "revoked"}
+                and isinstance(claims, dict)
+                and len(claims) <= max_uses
+                and all(user_id_local(user) and state in CLAIM_STATES for user, state in claims.items())
+            )
+        return False
 
     @staticmethod
     def _write(directory, records):
@@ -188,7 +206,7 @@ class InviteStore:
         finally:
             os.close(directory)
 
-    def create(self, inviter, room_id):
+    def create(self, inviter, room_id, max_uses=1):
         """保留窗口内配额包含已撤销券，避免通过反复创建、撤销耗尽账本。"""
         token = secrets.token_urlsafe(32)
         key = token_digest(token)
@@ -202,19 +220,26 @@ class InviteStore:
             if key in records:
                 reject(503, "M_TAVERN_INVITE_BUSY")
             expires_at = now + TTL
-            records[key] = {"inviter": inviter, "room_id": room_id, "expires_at": expires_at,
-                            "claimant": None, "status": "issued"}
-            return {"token": token, "expires_at": expires_at}, True
+            if max_uses == 1:
+                records[key] = {"inviter": inviter, "room_id": room_id, "expires_at": expires_at,
+                                "claimant": None, "status": "issued"}
+            else:
+                records[key] = {"inviter": inviter, "room_id": room_id, "expires_at": expires_at,
+                                "max_uses": max_uses, "status": "issued", "claims": {}}
+            return {"token": token, "expires_at": expires_at, "max_uses": max_uses}, True
 
         return self._transaction(apply)
 
     @staticmethod
     def _usable(records, now, key, claimant):
         item = records.get(key)
-        if (
-            item is None or item["expires_at"] <= now or item["status"] == "revoked"
-            or item["claimant"] not in (None, claimant) or item["inviter"] == claimant
-        ):
+        if item is None or item["expires_at"] <= now or item["status"] == "revoked" or item["inviter"] == claimant:
+            unavailable()
+        if "claims" in item:
+            if claimant not in item["claims"] and len(item["claims"]) >= item["max_uses"]:
+                unavailable()
+            return item
+        if item["claimant"] not in (None, claimant):
             unavailable()
         return item
 
@@ -225,9 +250,19 @@ class InviteStore:
         )
 
     def claim(self, key, claimant):
-        """先原子绑定再发邀请；只有一次可发，后续同账号有限次数只读对账。"""
+        """先原子绑定再发邀请；每人仅一次可发，后续同账号有限次数只读对账。"""
         def apply(records, now):
             item = self._usable(records, now, key, claimant)
+            if "claims" in item:
+                state = item["claims"].get(claimant)
+                if state is None:
+                    item["claims"][claimant] = "claimed:0"
+                    return (item.copy(), True), True
+                kind, attempt = state.split(":")
+                if int(attempt) >= MAX_RETRIES:
+                    unavailable()
+                item["claims"][claimant] = f"{kind}:{int(attempt) + 1}"
+                return (item.copy(), False), True
             if item["status"] == "issued":
                 item.update(claimant=claimant, status="claimed:0")
                 return (item.copy(), True), True
@@ -243,6 +278,15 @@ class InviteStore:
         """确认看到可用原生成员状态；不恢复领取资格，也不放宽重试次数。"""
         def apply(records, now):
             item = self._usable(records, now, key, claimant)
+            if "claims" in item:
+                state = item["claims"].get(claimant)
+                if state is None:
+                    unavailable()
+                kind, attempt = state.split(":")
+                if kind == "complete":
+                    return None, False
+                item["claims"][claimant] = f"complete:{attempt}"
+                return None, True
             if item["claimant"] != claimant:
                 unavailable()
             kind, attempt = item["status"].split(":")
@@ -254,14 +298,14 @@ class InviteStore:
         return self._transaction(apply)
 
     def revoke(self, key, inviter):
-        """只有原邀请者可撤销未领券；已认领不撤原生邀请或成员资格。"""
+        """只有原邀请者可撤销；单次券已领不可撤，多人券撤销后停止后续领取且不撤已发成员。"""
         def apply(records, now):
             item = records.get(key)
             if item is None or item["inviter"] != inviter or item["expires_at"] <= now:
                 unavailable()
             if item["status"] == "revoked":
                 return {}, False
-            if item["status"] != "issued":
+            if "claims" not in item and item["status"] != "issued":
                 reject(409, "M_TAVERN_INVITE_USED")
             item["status"] = "revoked"
             return {}, True
@@ -359,10 +403,17 @@ class TavernInvites:
 
     async def create(self, inviter, body):
         room_id = body.get("room_id")
-        if set(body) != {"room_id"} or not room_id_valid(room_id):
+        max_uses = body.get("max_uses", 1)
+        if (
+            not set(body) <= {"room_id", "max_uses"}
+            or "room_id" not in body
+            or not room_id_valid(room_id)
+            or type(max_uses) is not int
+            or not 1 <= max_uses <= MAX_USES_PER_LINK
+        ):
             reject(400, "M_INVALID_PARAM")
         await self.room_state(room_id, inviter)
-        return await self.api.defer_to_thread(self.store.create, inviter, room_id)
+        return await self.api.defer_to_thread(self.store.create, inviter, room_id, max_uses)
 
     async def revoke(self, inviter, body):
         key = self.digest_body(body)

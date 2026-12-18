@@ -38,15 +38,13 @@ export function isTavernClient(client: MatrixClient): boolean {
     return client.getHomeserverUrl().replace(/\/$/, "") === HOMESERVER && !client.isGuest() && !!client.getUserId();
 }
 
-/** 仅替换私密房间邀请说明中的旧永久分享短语，保留输入用途和示例用户 ID。 */
-export function tavernInviteHelp(identityServersEnabled: boolean, example: JSX.Element): JSX.Element {
+/** 简化私密房搜人提示，隐藏底层 Matrix ID 术语。 */
+export function tavernInviteHelp(identityServersEnabled: boolean, _example: JSX.Element): JSX.Element {
     return (
         <>
             {identityServersEnabled
-                ? translated("可用姓名、邮件地址或 Matrix ID（例如 ", "Invite by name, email address, or Matrix ID (for example, ")
-                : translated("可用姓名或 Matrix ID（例如 ", "Invite by name or Matrix ID (for example, ")}
-            {example}
-            {translated("）邀请成员。", ").")}
+                ? translated("输入好友昵称或邮箱搜索，点选后即可邀请进群。", "Search by name or email, then select to invite.")
+                : translated("输入好友昵称搜索，点选后即可邀请进群。", "Search by name, then select to invite.")}
         </>
     );
 }
@@ -59,7 +57,7 @@ function current(client: MatrixClient): boolean {
 async function request(
     client: MatrixClient,
     action: Operation,
-    body: Record<string, string>,
+    body: Record<string, string | number>,
     abortSignal: AbortSignal,
 ): Promise<unknown> {
     if (!current(client)) throw new Error("tavern_invite_wrong_client");
@@ -78,10 +76,16 @@ function asObject(value: unknown): Record<string, unknown> {
 interface Issued {
     token: string;
     expiresAt: number;
+    maxUses: number;
 }
 
-function issuedInvite(value: unknown): Issued {
-    const { token, expires_at } = asObject(value);
+const DEFAULT_MULTI_USES = 10;
+
+function issuedInvite(value: unknown, requestedUses: number): Issued {
+    const { token, expires_at, max_uses } = asObject(value);
+    const maxUses = typeof max_uses === "number" && Number.isSafeInteger(max_uses) && max_uses >= 1
+        ? max_uses
+        : requestedUses;
     if (
         typeof token !== "string" ||
         !INVITE_TOKEN.test(token) ||
@@ -92,7 +96,7 @@ function issuedInvite(value: unknown): Issued {
     ) {
         throw new Error("tavern_invite_bad_create_response");
     }
-    return { token, expiresAt: expires_at };
+    return { token, expiresAt: expires_at, maxUses };
 }
 
 function redeemedRoom(value: unknown): string {
@@ -103,9 +107,10 @@ function redeemedRoom(value: unknown): string {
     return id;
 }
 
-/** 仅在合格的普通私密房间邀请窗中增加一次性链接，不改变原生直接邀请。 */
+/** 私密房发链接拉人：默认生成 24 小时内最多 10 人可用的进群链接，兼容旧版单次服务端。 */
 export function TavernInviteControls({ client, roomId }: { client: MatrixClient; roomId: string }): JSX.Element {
     const [issued, setIssued] = useState<Issued>();
+    const [maxUses, setMaxUses] = useState<number>(DEFAULT_MULTI_USES);
     const [active, setActive] = useState(false);
     const [message, setMessage] = useState("");
     const [pasted, setPasted] = useState("");
@@ -134,23 +139,38 @@ export function TavernInviteControls({ client, roomId }: { client: MatrixClient;
         }
     };
 
-    const copy = (): Promise<void> => run(async (signal) => {
-        // 同一弹窗重复复制尚未过期的链接时，不重新创建一张邀请。
-        const value = issued && issued.expiresAt > Date.now() / 1000
-            ? issued
-            : issuedInvite(await request(client, "create", { room_id: roomId }, signal));
+    const createLink = async (signal: AbortSignal, targetUses: number): Promise<Issued> => {
+        if (targetUses > 1) {
+            try {
+                const reply = await request(client, "create", { room_id: roomId, max_uses: targetUses }, signal);
+                return issuedInvite(reply, targetUses);
+            } catch (error) {
+                const errcode = typeof error === "object" && error !== null && "errcode" in error
+                    ? (error as { errcode?: unknown }).errcode
+                    : undefined;
+                // 若服务端尚未升级支持多人链接，自动回退为单次链接。
+                if (errcode !== "M_INVALID_PARAM") throw error;
+            }
+        }
+        const reply = await request(client, "create", { room_id: roomId }, signal);
+        return issuedInvite(reply, 1);
+    };
+
+    const copy = (forceNew = false): Promise<void> => run(async (signal) => {
+        const reusable = !forceNew && issued && issued.expiresAt > Date.now() / 1000 && issued.maxUses === maxUses;
+        const value = reusable ? issued : await createLink(signal, maxUses);
         if (signal.aborted || !current(client)) return;
         setIssued(value);
         const copied = await copyPlainTextToClipboard(`${TAVERN_INVITE_LINK}${value.token}`);
         if (signal.aborted) return;
         setNotice(copied
-            ? translated("已复制邀请链接。", "Invite link copied.")
-            : translated("无法自动复制，请手动复制下方链接。", "Copy failed. Copy the link below manually."));
+            ? translated("已复制进群链接，直接发给好友即可。", "Invite link copied. Share it with your friends.")
+            : translated("未能自动复制，请手动复制下方链接。", "Copy failed. Copy the link below manually."));
     });
 
     const revoke = (token?: string): Promise<void> => run(async (signal) => {
         if (!token) {
-            setMessage(translated("请粘贴完整的 Tavern 邀请链接。", "Paste the full Tavern invite link."));
+            setMessage(translated("请粘贴完整的进群邀请链接。", "Paste the full Tavern invite link."));
             return;
         }
         await request(client, "revoke", { token }, signal);
@@ -160,23 +180,62 @@ export function TavernInviteControls({ client, roomId }: { client: MatrixClient;
         setNotice(translated("邀请链接已撤销。", "Invite link revoked."));
     });
 
-    const label = translated("一次性邀请链接", "One-time invite link");
+    const label = translated("发链接拉人", "Invite by link");
+    const expiresText = issued
+        ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
+            new Date(issued.expiresAt * 1000),
+        )
+        : "";
+
     return (
-        <section aria-label={label} aria-busy={active}>
-            <AccessibleButton kind="secondary" element="button" type="button" disabled={active} onClick={copy}>
-                {translated("复制邀请链接", "Copy invite link")}
-            </AccessibleButton>
+        <section className="mx_TavernInviteLinkPanel" aria-label={label} aria-busy={active}>
+            <p className="mx_TavernInviteLinkPanel_desc">
+                {translated("复制链接发给微信或QQ好友，点开登录后即可直接进群。", "Copy a link and send it to friends so they can join directly.")}
+            </p>
+            <div className="mx_TavernInviteLinkPanel_modes" role="radiogroup" aria-label={translated("链接可用人数", "Link usage limit")}>
+                <label className="mx_TavernInviteLinkPanel_mode">
+                    <input
+                        type="radio"
+                        name="tavern-invite-uses"
+                        checked={maxUses === DEFAULT_MULTI_USES}
+                        disabled={active}
+                        onChange={() => setMaxUses(DEFAULT_MULTI_USES)}
+                    />
+                    <span>{translated(`多人可用（最多 ${DEFAULT_MULTI_USES} 人，推荐）`, `Up to ${DEFAULT_MULTI_USES} people (recommended)`)}</span>
+                </label>
+                <label className="mx_TavernInviteLinkPanel_mode">
+                    <input
+                        type="radio"
+                        name="tavern-invite-uses"
+                        checked={maxUses === 1}
+                        disabled={active}
+                        onChange={() => setMaxUses(1)}
+                    />
+                    <span>{translated("仅限 1 人使用", "1 person only")}</span>
+                </label>
+            </div>
+            <div className="mx_TavernInviteLinkPanel_actions">
+                <AccessibleButton kind="primary" element="button" type="button" disabled={active} onClick={() => copy(false)}>
+                    {translated("复制进群链接", "Copy invite link")}
+                </AccessibleButton>
+                {issued && (
+                    <AccessibleButton kind="secondary" element="button" type="button" disabled={active} onClick={() => copy(true)}>
+                        {translated("生成新链接", "New link")}
+                    </AccessibleButton>
+                )}
+            </div>
+            {notice && <p className="mx_TavernInviteLinkPanel_notice" role="status">{notice}</p>}
+            {message && <p className="mx_TavernInviteLinkPanel_error" role="alert">{message}</p>}
             {issued && (
-                <>
-                    <p>
-                        {translated("仅可由一人使用，有效至 ", "One person can use this link. Expires at ")}
-                        <time dateTime={new Date(issued.expiresAt * 1000).toISOString()}>
-                            {new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
-                                new Date(issued.expiresAt * 1000),
-                            )}
-                        </time>
+                <div className="mx_TavernInviteLinkPanel_issued">
+                    <p className="mx_TavernInviteLinkPanel_meta">
+                        {issued.maxUses > 1
+                            ? translated(`最多 ${issued.maxUses} 人可用，有效至 `, `Up to ${issued.maxUses} people. Expires at `)
+                            : translated("仅限 1 人使用，有效至 ", "1 person only. Expires at ")}
+                        <time dateTime={new Date(issued.expiresAt * 1000).toISOString()}>{expiresText}</time>
                     </p>
                     <input
+                        className="mx_TavernInviteLinkPanel_url"
                         aria-label={label}
                         readOnly
                         value={`${TAVERN_INVITE_LINK}${issued.token}`}
@@ -189,35 +248,35 @@ export function TavernInviteControls({ client, roomId }: { client: MatrixClient;
                         disabled={active}
                         onClick={() => revoke(issued.token)}
                     >
-                        {translated("撤销此链接", "Revoke this link")}
+                        {translated("撤销这条链接", "Revoke this link")}
                     </AccessibleButton>
-                </>
+                </div>
             )}
-            <details>
-                <summary>{translated("撤销已有链接", "Revoke an existing link")}</summary>
-                <label>
-                    {translated("完整邀请链接", "Full invite link")}
-                    <input
-                        type="password"
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={160}
-                        value={pasted}
-                        onChange={(event) => setPasted(event.target.value)}
-                    />
-                </label>
-                <AccessibleButton
-                    kind="secondary"
-                    element="button"
-                    type="button"
-                    disabled={active || !pasted.trim()}
-                    onClick={() => revoke(tokenFromTavernInviteLink(pasted))}
-                >
-                    {translated("撤销链接", "Revoke link")}
-                </AccessibleButton>
+            <details className="mx_TavernInviteLinkPanel_revoke">
+                <summary>{translated("撤销之前发出的链接", "Revoke an existing link")}</summary>
+                <div className="mx_TavernInviteLinkPanel_revokeBody">
+                    <label>
+                        {translated("粘贴完整邀请链接", "Paste full invite link")}
+                        <input
+                            type="password"
+                            autoComplete="off"
+                            spellCheck={false}
+                            maxLength={160}
+                            value={pasted}
+                            onChange={(event) => setPasted(event.target.value)}
+                        />
+                    </label>
+                    <AccessibleButton
+                        kind="secondary"
+                        element="button"
+                        type="button"
+                        disabled={active || !pasted.trim()}
+                        onClick={() => revoke(tokenFromTavernInviteLink(pasted))}
+                    >
+                        {translated("撤销链接", "Revoke link")}
+                    </AccessibleButton>
+                </div>
             </details>
-            {message && <p role="alert">{message}</p>}
-            {notice && <p role="status">{notice}</p>}
         </section>
     );
 }
