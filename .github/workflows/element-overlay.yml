@@ -15,6 +15,9 @@ on:
       - 'element-web-overlay/styles/**'
       - 'element-web-overlay/media/**'
       - 'synapse-modules/tavern_invites.py'
+      - 'wechat-bridge/*.mjs'
+      - '!wechat-bridge/*.test.mjs'
+      - 'wechat-bridge/package*.json'
       - 'synapse-modules/tavern_flux.py'
       - 'synapse-modules/tavern_account_provision.py'
   workflow_dispatch:
@@ -40,6 +43,7 @@ jobs:
     outputs:
       element: ${{ steps.scope.outputs.element }}
       invites: ${{ steps.scope.outputs.invites }}
+      wechat: ${{ steps.scope.outputs.wechat }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,7 +66,10 @@ jobs:
           print("element=" + str(front).lower())
           # 发布规则变更时核对模块现状；实际字节不变就不重启。
           modules = {b"synapse-modules/tavern_invites.py", b"synapse-modules/tavern_flux.py",
-                     b"synapse-modules/tavern_account_provision.py", b".github/workflows/element-overlay.yml"}
+                     b"synapse-modules/tavern_account_provision.py"}
+          wechat = any(p.startswith(b"wechat-bridge/") and p.endswith((b".mjs",b".json"))
+                       and not p.endswith(b".test.mjs") for p in paths)
+          print("wechat=" + str(wechat or b".github/workflows/element-overlay.yml" in paths).lower())
           print("invites=" + str(bool(modules & paths)).lower())
           ' >> "$GITHUB_OUTPUT"
 
@@ -172,7 +179,7 @@ jobs:
       github.repository == 'ixiaoyy/parallellines-entertainment' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       vars.TAVERN_AUTO_DEPLOY == 'true' &&
-      (needs.scope.outputs.element == 'true' || needs.scope.outputs.invites == 'true')
+      (needs.scope.outputs.element == 'true' || needs.scope.outputs.invites == 'true' || needs.scope.outputs.wechat == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
@@ -181,6 +188,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.TAVERN_WORKFLOW_DISPATCH_TOKEN }}
           DEPLOY_ELEMENT: ${{ needs.scope.outputs.element }}
+          DEPLOY_WECHAT: ${{ needs.scope.outputs.wechat }}
           DEPLOY_INVITES: ${{ needs.scope.outputs.invites }}
         shell: bash
         run: |
@@ -189,4 +197,4 @@ jobs:
           # 本仓令牌只触发主站工作流；生产 SSH 凭据不进入这个仓库或触发任务。
           timeout 30s gh workflow run tavern-deploy.yml --repo ixiaoyy/ParallelLines --ref main \
             -f entertainment_ref="$GITHUB_SHA" -f source_push_run="$GITHUB_RUN_ID" \
-            -f deploy_element="$DEPLOY_ELEMENT" -f deploy_synapse_invites="$DEPLOY_INVITES"
+            -f deploy_element="$DEPLOY_ELEMENT" -f deploy_synapse_invites="$DEPLOY_INVITES" -f deploy_wechat="$DEPLOY_WECHAT"
