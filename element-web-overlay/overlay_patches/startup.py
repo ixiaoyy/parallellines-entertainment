@@ -327,6 +327,15 @@ def opening_frame(source):
     """首个 HTML 只显示公开品牌框架，不等待全站 CSS 或创建假的房间入口。"""
     target = WEB + "vector/index.html"
     data = source_file(source, target)
+    if os.getenv("VITE_UMAMI_ANALYTICS_ENABLED") == "true":
+        # 仅放行入口适配器和官方脚本；沿用 Element 的连接策略和原有脚本限制。
+        data = replace_once(
+            data,
+            "script-src 'self' 'wasm-unsafe-eval'",
+            "script-src 'self' 'wasm-unsafe-eval' https://stats.pingxingxian.space/pingx.js "
+            "https://stats.pingxingxian.space/script.js",
+            target,
+        )
     # 复用锁定版本原生站点图标，首帧不另外发起图标请求。
     icon = git(source, "show", f"{REVISION}:apps/web/res/vector-icons/24.png")
     if not icon.startswith(b"\x89PNG\r\n\x1a\n") or len(icon) > 4096:
