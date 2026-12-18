@@ -1,0 +1,71 @@
+"""Keep chat controls simple and room disclosures out of the timeline."""
+from .common import WEB, replace_once, source_file
+
+
+def room_information(source):
+    """说明跟随房间资料展示，不写入群聊或覆盖房主原来的介绍。"""
+    relative = WEB + "components/views/right_panel/RoomSummaryCardView.tsx"
+    data = source_file(source, relative)
+    data = replace_once(
+        data,
+        'import { useRoomName } from "../../../hooks/useRoomName.ts";',
+        'import { useRoomName } from "../../../hooks/useRoomName.ts";\n'
+        'import { TavernRoomNotes } from "../../../utils/tavern-invite/TavernRoomNotes";',
+        relative,
+    )
+    data = replace_once(
+        data,
+        '            <RoomTopic room={room} />',
+        '            <RoomTopic room={room} />\n            <TavernRoomNotes key={room.roomId} room={room} />',
+        relative,
+    )
+    return relative, data
+
+
+def simple_chat_copy(source):
+    """只简化简体中文提示，保留原有标识、验证入口和加密规则。"""
+    changes = {
+        WEB + "i18n/strings/zh_Hans.json": (
+            ('"placeholder": "发送未加密消息…"', '"placeholder": "输入消息…"'),
+            ('"placeholder_encrypted": "发送加密消息…"', '"placeholder_encrypted": "输入消息…"'),
+            ('"placeholder_reply": "发送回复…"', '"placeholder_reply": "输入回复…"'),
+            ('"placeholder_reply_encrypted": "发送加密回复…"', '"placeholder_reply_encrypted": "输入回复…"'),
+            ('"无法解密消息"', '"这条消息暂时看不到"'),
+        ),
+        "packages/shared-components/src/i18n/strings/zh_Hans.json": (
+            ('"你需要验证此设备才能访问历史消息"', '"验证这台设备后，可以查看这条旧消息。"'),
+            ('"由于你的设备未经验证，发件人已阻止你接收此消息。"', '"请先验证这台设备，才能接收这条消息。"'),
+            ('"从不安全的设备发送。"', '"这条消息来自未验证的设备，暂时看不到。"'),
+        ),
+    }
+    for relative, pairs in changes.items():
+        data = source_file(source, relative)
+        for before, after in pairs:
+            data = replace_once(data, before, after, relative)
+        yield relative, data
+
+
+def quiet_device_status(source):
+    """只隐藏已可阅读消息的日常验证状态；真正无法显示或有安全异常时仍保持原提醒。"""
+    relative = WEB + "viewmodels/room/timeline/event-tile/EventTileE2eState.ts"
+    data = replace_once(
+        source_file(source, relative),
+        'import { _t } from "../../../../languageHandler";',
+        'import { _t } from "../../../../languageHandler";\n'
+        'import { TAVERN_ORIGIN } from "../../../../utils/tavern-invite/pending";',
+        relative,
+    )
+    data = replace_once(
+        data,
+        '        case "shield":\n            return {',
+        '        case "shield":\n'
+        '            // 已经能读到的消息不逐条提醒设备验证，成员资料仍可主动核对。\n'
+        '            if (globalThis.location?.origin === TAVERN_ORIGIN && input.verificationEvent.isEncrypted() &&\n'
+        '                (state.shieldReason === EventShieldReason.UNSIGNED_DEVICE ||\n'
+        '                    state.shieldReason === EventShieldReason.UNVERIFIED_IDENTITY)) {\n'
+        '                return { kind: "none" };\n'
+        '            }\n'
+        '            return {',
+        relative,
+    )
+    return relative, data

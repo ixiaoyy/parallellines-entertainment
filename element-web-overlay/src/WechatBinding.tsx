@@ -5,6 +5,7 @@ import BaseDialog from "../../components/views/dialogs/BaseDialog";
 import { isTavernClient } from "./RoomInvites";
 
 const API = "/_pingx/wechat/v1";
+export const wechatRoomScopeChanges = new EventTarget();
 type ReceiveMode = "all" | "mentions" | "selected";
 interface ReceiveFilters { senderIds: string[]; skipOtherMentions: boolean }
 interface SenderOption { id: string; name: string; ai: boolean }
@@ -68,9 +69,12 @@ function WechatSenderChoices({ client, roomId, selected, wide, onChange }: {
     </>;
 }
 
-export function TavernWechatBinding(props: { client: MatrixClient; roomId: string }): JSX.Element | null {
-    if (!isTavernClient(props.client)) return null;
-    return <WechatBinding key={props.client.getUserId() + ":" + props.roomId} {...props} />;
+/** 房间说明只读本房转发范围，不展示个人微信或接收设置。 */
+export async function readWechatRoomScope(client: MatrixClient, roomId: string, signal: AbortSignal): Promise<"off" | "connected" | "room"> {
+    if (!isTavernClient(client)) return "off";
+    const scope = await call<Eligibility>(client, Method.Post, "/eligibility", { room: roomId }, signal);
+    if (!(scope.enabled ?? scope.allowed)) return "off";
+    return scope.wide ? "room" : "connected";
 }
 
 /** 从房间菜单打开独立流程，绑定目标始终是点击的房间，不依赖当前聊天视图。 */
@@ -81,17 +85,14 @@ export function openTavernWechatBinding(client: MatrixClient, roomId: string): v
 function WechatBindingDialog({ client, roomId, onFinished }: {
     client: MatrixClient; roomId: string; onFinished: () => void;
 }): JSX.Element {
-    return <BaseDialog title="绑定微信" onFinished={onFinished}>
-        <div className="mx_Dialog_content"><WechatBinding client={client} roomId={roomId} inDialog /></div>
+    return <BaseDialog title="在微信收发消息" onFinished={onFinished}>
+        <div className="mx_Dialog_content"><WechatBinding client={client} roomId={roomId} /></div>
     </BaseDialog>;
 }
 
-function WechatBinding({ client, roomId, inDialog = false }: {
-    client: MatrixClient; roomId: string; inDialog?: boolean;
-}): JSX.Element | null {
+function WechatBinding({ client, roomId }: { client: MatrixClient; roomId: string }): JSX.Element {
     const scopeName = useId();
     const [eligibility, setEligibility] = useState<Eligibility>();
-    const [open, setOpen] = useState(false);
     const [eligibilityFailed, setEligibilityFailed] = useState(false);
     const [busy, setBusy] = useState(false);
     const [scan, setScan] = useState<Scan>();
@@ -106,7 +107,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
             .then(result => { if (!abort.signal.aborted) setEligibility(result); },
                   () => { if (!abort.signal.aborted) setEligibilityFailed(true); });
         return () => abort.abort();
-    }, [client, roomId, open]);
+    }, [client, roomId]);
 
     useEffect(() => {
         if (!scan || (verify && !submittedPin)) return;
@@ -125,14 +126,14 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                     setEligibility(current => current && { ...current, binding: p.binding ?? null, needsWechatMessage: true });
                     setScan(undefined);
                     setPin("");
-                    setNotice("扫码已完成。请先从微信助手发一条消息。");
+                    setNotice("");
                 } else if (p.status === "verify") {
                     setVerify(true);
                     setSubmittedPin(undefined);
                     setPin("");
                     setNotice("请输入微信授权页面显示的验证码。");
                 } else {
-                    setNotice(p.status === "scanned" ? "已扫码，请在微信确认授权。" : "等待微信扫码。");
+                    if (p.status === "scanned") setNotice("请在微信确认连接。");
                     timer = setTimeout(() => void poll(), 1300);
                 }
             } catch (error) {
@@ -140,8 +141,8 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                     setScan(undefined);
                     const detail = error as { data?: { code?: string } };
                     setNotice(detail?.data?.code === "WECHAT_BOT_REUSED"
-                        ? "微信没有给这个房间分配新机器人。Tavern 没有替换原来的绑定。"
-                        : "没有完成绑定。请稍后重试。");
+                        ? "微信未能连接这个房间。原有连接不变。"
+                        : "没有连上微信，请稍后重试。");
                 }
             }
         };
@@ -149,9 +150,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         return () => { abort.abort(); clearTimeout(timer); };
     }, [client, scan, verify, submittedPin]);
 
-    if (!eligibility) return inDialog ? <p role="status">{eligibilityFailed ? "无法读取房间状态，请关闭后重试。" : "正在检查房间…"}</p> : null;
-
-    if (!inDialog && !eligibility.allowed && eligibility.binding?.room !== roomId) return null;
+    if (!eligibility) return <p role="status">{eligibilityFailed ? "暂时打不开微信设置，请关闭后重试。" : "正在打开…"}</p>;
 
     // 房主只操作房间开关；个人是否转发仍由本人确认扫码。
     const configure = async (enabled: boolean): Promise<void> => {
@@ -162,6 +161,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
             const result = await call<Eligibility>(client, Method.Post, "/room-config", { room: roomId, enabled });
             setScan(undefined);
             setEligibility(result);
+            wechatRoomScopeChanges.dispatchEvent(new Event(roomId));
             setNotice(enabled ? "已开启微信绑定。" : "已关闭微信转发，原绑定保留。");
         } catch {
             setNotice(enabled ? "开启失败，请稍后重试。" : "关闭失败，请稍后重试。");
@@ -175,6 +175,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         try {
             const result = await call<Eligibility>(client, Method.Post, "/room-forward", { room: roomId, enabled });
             setEligibility(result);
+            wechatRoomScopeChanges.dispatchEvent(new Event(roomId));
             setNotice(enabled ? "已开启房间新消息转发。每个人的接收设置不变。" : "已恢复仅转发已绑定成员的消息。");
         } catch { setNotice("未能更新房间转发范围，请稍后重试。"); }
         finally { setBusy(false); }
@@ -257,7 +258,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         try {
             const result = await call<{ binding: PairState }>(client, Method.Post, "/preferences", { room: roomId, receiveMode: mode, syncOwn: own, filters: nextFilters });
             setEligibility({ ...eligibility, binding: result.binding });
-            setNotice("接收偏好已保存。");
+            setNotice("");
         } catch { setNotice("保存失败，请重试。"); }
         finally { setBusy(false); }
     };
@@ -286,7 +287,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 </label>)}
             </div>
             <p className="mx_TavernWechatBinding_note">{ranges.find(range => range.value === mode)?.detail}</p>
-            {mode === "selected" && (open || inDialog) && <WechatSenderChoices client={client} roomId={roomId} wide={!!eligibility.wide} selected={filters.senderIds}
+            {mode === "selected" && <WechatSenderChoices client={client} roomId={roomId} wide={!!eligibility.wide} selected={filters.senderIds}
                 onChange={senderIds => void update(mode, own, { ...filters, senderIds })} />}
         </fieldset>
         <fieldset disabled={busy}>
@@ -305,24 +306,23 @@ function WechatBinding({ client, roomId, inDialog = false }: {
         </details>
     </section>;
     return <div className="mx_TavernWechatBinding">
-        {!inDialog && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>绑定微信</button>}
-        {(open || inDialog) && <section className={inDialog ? "mx_TavernWechatBinding_inline" : undefined} aria-label="微信转发">
-            {inDialog && eligibility.canConfigure && (!eligibility.encrypted || eligibility.enabled) && (
+        <section aria-label="微信收发">
+            {eligibility.canConfigure && (!eligibility.encrypted || eligibility.enabled) && (
                 <button type="button" disabled={busy} onClick={() => void configure(!eligibility.enabled)}>
                     {eligibility.enabled ? "关闭微信转发" : "开启微信绑定"}
                 </button>
             )}
-            {inDialog && eligibility.canConfigure && eligibility.enabled && (
+            {eligibility.canConfigure && eligibility.enabled && (
                 <div className="mx_TavernWechatBinding_route">
                     <strong>房间消息转发</strong>
-                    <p>{eligibility.wide ? "已允许转发房间成员的新文字。" : "当前只转发已绑定成员的消息。开启后，其他成员不用扫码；接收人仍各自设置。"}</p>
+                    <p>{eligibility.wide ? "房间成员的新文字可以发到微信。" : "目前只转发已连接微信的成员发的消息。开启后，没连接微信的成员发的新文字，也可能发给已连接的成员。"}</p>
                     <button type="button" disabled={busy} onClick={() => void toggleRoomForward(!eligibility.wide)}>
                         {eligibility.wide ? "恢复仅转发已绑定成员" : "转发房间新消息"}
                     </button>
                 </div>
             )}
-            {eligibility.encrypted && <p>此房间暂无法启用加密转发。</p>}
-            {eligibility.waitingForKeys && <p>部分加密消息暂时无法转发。</p>}
+            {eligibility.encrypted && <p>这个房间暂时不能使用微信收发。</p>}
+            {eligibility.waitingForKeys && eligibility.canConfigure && <p>有些消息暂时发不到微信。</p>}
             {!eligibility.allowed && !eligibility.encrypted && (
                 <p>{eligibility.enabled ? "微信暂不可用。" : "本房间尚未开启微信绑定。"}</p>
             )}
@@ -332,7 +332,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                     ? "请先按下方格式从微信发一条消息，让助手能给你回消息。"
                     : "请先在微信助手里发一条消息，让它能给你回消息。"}</p>}
                 {eligibility.allowed && eligibility.wechatDeliveryRejected && <p>
-                    微信未接受推送。请先在微信助手发一条新消息，再试收件。
+                    微信里收不到消息？先给微信助手发一条消息，再试一次。
                 </p>}
                 <div className="mx_TavernWechatBinding_route">
                     <strong>从微信发到本房间</strong>
@@ -364,7 +364,7 @@ function WechatBinding({ client, roomId, inDialog = false }: {
             </> : !eligibility.allowed ? null : eligibility.needsUnification ? <>
                 <p>你有多个旧的微信助手。请先到助手能用的已绑定房间，点「统一使用这个助手」。</p>
             </> : scan ? <>
-                <img src={scan.qr} alt="微信 ClawBot 授权二维码" width={240} height={240} />
+                <img src={scan.qr} alt="连接微信的二维码" width={240} height={240} />
                 {verify && <form onSubmit={event => { event.preventDefault(); setSubmittedPin(pin); }}>
                     <label>微信验证码 <input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{4,8}"
                         value={pin} onChange={e => setPin(e.target.value)} required /></label>
@@ -372,11 +372,12 @@ function WechatBinding({ client, roomId, inDialog = false }: {
                 </form>}
                 <button type="button" disabled={busy} onClick={() => void cancel()}>取消</button>
             </> : <>
-                {eligibility.canReuseWechat && <p>使用已授权的微信助手，不用再扫码。</p>}
-                <p>点击「确认绑定」，即同意你在本房间发的新文字消息转发到其他已绑定成员的微信。不转发历史消息。</p>
-                <button type="button" disabled={busy} onClick={() => void begin()}>确认绑定</button>
+                <p>连接后，你在这里发的新文字可能转给其他已连接成员的微信。旧消息不会转发。</p>
+                <button type="button" disabled={busy} onClick={() => void begin()}>
+                    {eligibility.canReuseWechat ? "连接微信" : "用微信扫码连接"}
+                </button>
             </>}
             <p aria-live="polite">{notice}</p>
-        </section>}
+        </section>
     </div>;
 }

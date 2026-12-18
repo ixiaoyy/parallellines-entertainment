@@ -6,8 +6,9 @@ from pathlib import Path
 import re
 
 from overlay_patches.common import OVERLAY, REVISION, WEB, git, source_file
+from overlay_patches.quiet_chat import quiet_device_status, room_information, simple_chat_copy
 from overlay_patches.rooms import (
-    character_settings, invite_dialog, role_profile_header, room_header,
+    character_settings, invite_dialog, role_profile_header,
     room_list_characters, room_list_wechat, space_panel, timeline_characters,
 )
 from overlay_patches.startup import deferred_right_panel, opening_frame, ready_view, startup, startup_ui
@@ -23,14 +24,16 @@ def plan(source):
     if directory.exists() or directory.is_symlink():
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), *startup_ui(source), opening_frame(source), *deferred_right_panel(source),
-                         ready_view(source), invite_dialog(source), room_header(source),
+                         ready_view(source), invite_dialog(source), room_information(source), *simple_chat_copy(source),
+                         quiet_device_status(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *timeline_characters(source), character_settings(source)])
     room_list_characters(source, replacements)
     additions = {directory.relative_to(source) / name: (OVERLAY / "src" / name).read_bytes()
                  for name in ("pending.ts", "FreshTavernSso.ts", "ChatUi.ts", "DeferredRightPanel.tsx",
                               "RoomInvites.tsx", "FluxFunding.tsx", "PaidRoles.ts", "SiteLinks.tsx",
-                              "SakanaRoomContext.tsx", "WechatBinding.tsx", "TavernCharacters.tsx",
+                              "SakanaRoomContext.tsx", "SakanaMemoryControl.ts", "TavernRoomNotes.tsx",
+                              "WechatBinding.tsx", "TavernCharacters.tsx",
                               "TavernCharacterProfile.ts")}
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
     for filename, name in (("tavern-room.pcss", "_TavernRoom.pcss"),

@@ -290,27 +290,6 @@ def invite_dialog(source):
     return relative, data
 
 
-def room_header(source):
-    """保留房间标题原有按钮与微信绑定入口，角色设置移至资料。"""
-    relative = WEB + "components/views/rooms/RoomHeader/RoomHeader.tsx"
-    data = source_file(source, relative)
-    data = replace_once(
-        data,
-        'import { SDKContext } from "../../../../contexts/SDKContext.ts";',
-        'import { SDKContext } from "../../../../contexts/SDKContext.ts";\n'
-        'import { TavernWechatBinding } from "../../../../utils/tavern-invite/WechatBinding";',
-        relative,
-    )
-    data = replace_once(
-        data,
-        '            {extraButtons}\n',
-        '            {extraButtons}\n'
-        '            {sdkContext.client && <TavernWechatBinding client={sdkContext.client} roomId={room.roomId} />}\n',
-        relative,
-    )
-    return relative, data
-
-
 def room_list_wechat(source):
     """房间列表菜单复用已有 ViewModel 动作，不让通用组件依赖 Tavern 或 Matrix 客户端。"""
     vm = WEB + "viewmodels/room-list/RoomListItemViewModel.ts"
@@ -345,7 +324,7 @@ def room_list_wechat(source):
         source_file(source, menu),
         '            {snapshot.canCopyRoomLink && (',
         '            {vm.onWechatBinding && (\n'
-        '                <MenuItem Icon={LinkIcon} label="绑定微信" onSelect={vm.onWechatBinding}\n'
+        '                <MenuItem Icon={LinkIcon} label="在微信收发消息" onSelect={vm.onWechatBinding}\n'
         '                    onClick={(evt) => evt.stopPropagation()} hideChevron={true} />\n'
         '            )}\n'
         '            {snapshot.canCopyRoomLink && (',

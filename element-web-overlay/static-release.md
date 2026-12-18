@@ -34,6 +34,8 @@ HTML 内置原生站点图标和页面标题，不包含账号、房间名或消
 
 ## Build a candidate without touching production
 
+将群提示改为房间说明的版本需在同一发布窗口先更新 Element，再更新角色镜像。成员从房间顶部的信息按钮进入说明；说明根据原有房间设置展示，不改房主写的介绍。旧 Sakana 不支持私下回执，两部分发布之间聊天记忆的个人操作可能暂未确认，不回退到群里发命令。回退先恢复旧角色镜像，再恢复上一套 Element 入口及资源；旧镜像可能恢复发送群提示，保留聊天历史和角色数据。微信桥不需要随此变更重启或迁移。
+
 The entertainment repository uses `main`. In **Actions → Build Tavern Element overlay**, run the workflow on `main` to prepare an Element static candidate. A push to `main` also prepares a candidate when its build inputs change. Updates to docs alone, the bridge, Synapse, or bot code do not build Element.
 
 The run summary identifies the requested source revision, downloadable candidate, and archive SHA-256. Build inputs are fingerprinted from the tracked overlay and its recipe plus the pinned upstream Element version and revision. The default action links to an identical, unexpired candidate from a successful run of this workflow on the same repository's `main`; it skips the upstream checkout, dependency installation, build and upload. Other branches can build a fresh review candidate but cannot provide reusable artifacts for `main`. Missing, expiring or unverifiable artifacts trigger a fresh build; use the manual **force_rebuild** option to require one. New builds use the pinned Node/pnpm pair and a lockfile-keyed pnpm store cache. The cache is not a release artifact.

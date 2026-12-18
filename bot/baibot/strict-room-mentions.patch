@@ -320,24 +320,27 @@ diff --git a/src/bot/tavern.rs b/src/bot/tavern.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/bot/tavern.rs
-@@ -0,0 +1,988 @@
+@@ -0,0 +1,683 @@
 +use std::time::Duration;
 +
 +#[path = "tavern_context.rs"]
 +mod room_context;
-+use room_context::{Contexts, EVENT, Notice, SAKANA, Settings};
++use room_context::{Contexts, SAKANA};
++use room_disclosure::{context_settings, memory_policy};
++#[path = "tavern_disclosure.rs"]
++mod room_disclosure;
 +#[path = "tavern_memory.rs"]
 +mod room_memory;
-+use room_memory::{Archive, Control};
++use room_memory::Archive;
 +
 +use chrono::Utc;
 +use mxlink::matrix_sdk::{
 +    EncryptionState, Room, RoomState,
-+    deserialized_responses::{EncryptionInfo, RawAnySyncOrStrippedState},
++    deserialized_responses::EncryptionInfo,
 +    ruma::{
 +        OwnedTransactionId,
 +        events::{
-+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, StateEventType, SyncMessageLikeEvent,
++            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
 +            room::message::{
 +                MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
 +                sanitize::remove_plain_reply_fallback,
@@ -359,8 +362,8 @@ new file mode 100644
 +use super::{
 +    Bot,
 +    tavern_admission::{
-+        Admission, Decision, Trigger, ambient_has_legacy_mention, ambient_sample, gateway_notice,
-+        is_new, local_main_sender,
++        Admission, Decision, Trigger, ambient_has_legacy_mention, ambient_sample, is_new,
++        local_main_sender,
 +    },
 +    tavern_output::visible_flux_reply,
 +    tavern_room::{eligible_invitation, joined_after},
@@ -505,14 +508,10 @@ new file mode 100644
 +                }
 +                if pilot_bot.user_id().localpart() == SAKANA {
 +                    let pilot = pilot_bot.tavern_pilot();
-+                    if pilot
++                    pilot
 +                        .observe_memory(&pilot_bot, &room, &event, started_at_ms)
-+                        .await
-+                    {
-+                        return;
-+                    }
-+                    pilot_bot
-+                        .tavern_pilot()
++                        .await;
++                    pilot
 +                        .observe_context(&pilot_bot, &room, &event, started_at_ms)
 +                        .await;
 +                }
@@ -522,6 +521,7 @@ new file mode 100644
 +            },
 +        );
 +        if bot.user_id().localpart() == SAKANA {
++            room_disclosure::attach_private_controls(bot, started_at_ms);
 +            let pilot_bot = bot.clone();
 +            bot.matrix_link().client().add_event_handler(
 +                move |event: OriginalSyncRoomRedactionEvent, room: Room| async move {
@@ -719,194 +719,7 @@ new file mode 100644
 +        }
 +    }
 +
-+    /// 告知之后，才从已解密的实时主线文字抽取标签；控制消息始终在模型分发前截住。
-+    /// 返回 true 表示此消息是长期记忆控制消息；不用普通聊天命令或额外的模型调用。
-+    async fn observe_memory(
-+        &self,
-+        bot: &Bot,
-+        room: &Room,
-+        event: &OriginalSyncRoomMessageEvent,
-+        started_at: i64,
-+    ) -> bool {
-+        let main = event.content.relates_to.is_none();
-+        let control = match &event.content.msgtype {
-+            MessageType::Notice(text) if main => Control::parse(&text.body),
-+            _ => None,
-+        };
-+        let body = match (&event.content.msgtype, &event.content.relates_to) {
-+            (MessageType::Text(text), None) => Some(text.body.as_str()),
-+            (MessageType::Text(text), Some(Relation::Reply(_))) => {
-+                Some(remove_plain_reply_fallback(&text.body))
-+            }
-+            _ => None,
-+        };
-+        if control.is_none()
-+            && (body.is_none()
-+                || !local_main_sender(
-+                    event.sender.localpart(),
-+                    event.sender.server_name() == bot.user_id().server_name(),
-+                ))
-+        {
-+            return false;
-+        }
-+
-+        let Ok(Some((joined_ms, join_id))) = joined_after(room, bot.user_id()).await else {
-+            return control.is_some();
-+        };
-+        let when: u64 = event.origin_server_ts.0.into();
-+        let Ok(when) = i64::try_from(when) else {
-+            return control.is_some();
-+        };
-+        let now = Utc::now().timestamp_millis();
-+        if !is_new(when, started_at, joined_ms, now) {
-+            return control.is_some();
-+        }
-+        let policy = memory_policy(room).await;
-+        let scope = policy
-+            .as_ref()
-+            .filter(|p| p.enabled)
-+            .map(|p| p.scope(join_id.as_str()));
-+        let key = room.room_id().to_string();
-+        let member = event.sender.to_string();
-+        if let Some(command) = control {
-+            let txn = OwnedTransactionId::from(format!("sakana_memory_ctl_{}", event.event_id));
-+            let clear_room = matches!(command, Control::ClearRoom);
-+            if clear_room && policy.as_ref().is_none_or(|p| p.creator != member) {
-+                return true;
-+            }
-+            let answer = self
-+                .archive_write(move |archive| {
-+                    archive.control(&key, scope.as_deref(), &member, command, now)
-+                })
-+                .await
-+                .unwrap_or_else(|| "长期记忆暂不可用，操作未确认。".into());
-+            if !send_memory_notice(room, txn, answer).await {
-+                tracing::warn!("Sakana archive control notice failed");
-+            }
-+            return true;
-+        }
-+        let Some(scope) = scope else {
-+            return false;
-+        };
-+        let source = event.event_id.to_string();
-+        let body = body.filter(|body| body.len() <= 1024).map(str::to_owned);
-+        let prepared = self
-+            .archive_write({
-+                let (key, scope) = (key.clone(), scope.clone());
-+                move |archive| {
-+                    let announced = archive.prepare(&key, &scope)?;
-+                    if announced && let Some(body) = body {
-+                        archive.observe(&key, &scope, &member, &source, when, &body);
-+                    }
-+                    Some(announced)
-+                }
-+            })
-+            .await
-+            .flatten();
-+        if prepared == Some(false) {
-+            let txn = OwnedTransactionId::from(format!("sakana_memory_on_{scope}"));
-+            let notice = "Sakana 长期记忆已开启。从告知后开始积累本房常聊的话题和偏好标签，不保存聊天原文；标签最多保留 30 天。被 @ 时，相关标签才会以明文发给模型。在 Sakana 房间资料的「长期记忆」中可以查看、清除或暂停自己的记录，房主可以关闭。";
-+            if send_memory_notice(room, txn, notice.into()).await {
-+                let sent = Utc::now().timestamp_millis();
-+                self.archive_write(move |archive| archive.announced(&key, &scope, sent))
-+                    .await;
-+            } else {
-+                tracing::warn!("Sakana archive room notice failed; collection has not started");
-+            }
-+        }
-+        false
-+    }
-+
-+    /// 只收录已主动告知的、实时解密的 Sakana 同房人类文本；不为收录调用模型。
-+    async fn observe_context(
-+        &self,
-+        bot: &Bot,
-+        room: &Room,
-+        event: &OriginalSyncRoomMessageEvent,
-+        started_at: i64,
-+    ) {
-+        let room_id = room.room_id().as_str();
-+        let Some(settings) = context_settings(room).await else {
-+            if let Ok(mut memory) = self.contexts.lock() {
-+                memory.clear(room_id);
-+            }
-+            return;
-+        };
-+        if !local_main_sender(
-+            event.sender.localpart(),
-+            event.sender.server_name() == bot.user_id().server_name(),
-+        ) {
-+            return;
-+        }
-+        let MessageType::Text(text) = &event.content.msgtype else {
-+            return;
-+        };
-+        // 主题线程和房间主线保持隔离；只记普通文本与主线回复，不记编辑或附件。
-+        let body = match &event.content.relates_to {
-+            None => text.body.as_str(),
-+            Some(Relation::Reply(_)) => remove_plain_reply_fallback(&text.body),
-+            _ => return,
-+        };
-+        let when: u64 = event.origin_server_ts.0.into();
-+        let Ok(when) = i64::try_from(when) else {
-+            return;
-+        };
-+        let now = Utc::now().timestamp_millis();
-+        let Ok(Some((joined, _))) = joined_after(room, bot.user_id()).await else {
-+            return;
-+        };
-+        if !is_new(when, started_at, joined, now) || when < settings.since_ms {
-+            return;
-+        }
-+        let notice = match self.contexts.lock() {
-+            Ok(mut memory) => memory.notice(room_id, &settings, now),
-+            Err(_) => return,
-+        };
-+        match notice {
-+            Notice::Send => {
-+                let content = RoomMessageEventContent::notice_plain(format!(
-+                    "本房间已开启 Sakana 群聊上下文。被 @ 时，最多会将开启后的 {} 分钟内、最近 {} 条同房文字以明文发给模型。房主可以关闭。",
-+                    settings.max_minutes, settings.max_messages
-+                ));
-+                let txn =
-+                    OwnedTransactionId::from(format!("sakana_context_notice_{}", settings.epoch));
-+                let ready = tokio::time::timeout(
-+                    Duration::from_secs(3),
-+                    room.send(content).with_transaction_id(txn),
-+                )
-+                .await
-+                .is_ok_and(|result| result.is_ok());
-+                if let Ok(mut memory) = self.contexts.lock() {
-+                    memory.notice_result(room_id, &settings, ready);
-+                }
-+                return; // 公告发出前触发的这一条不纳入背景。
-+            }
-+            Notice::Waiting => return,
-+            Notice::Ready => {}
-+        }
-+        // 只过滤背景里真正 @ 其他成员的消息；不按昵称猜测，也不改变当前点名分发。
-+        if event.content.mentions.as_ref().is_some_and(|m| {
-+            settings.excludes_mention_to_others(
-+                bot.user_id().as_str(),
-+                m.user_ids.iter().map(|id| id.as_str()),
-+            )
-+        }) {
-+            return;
-+        }
-+        // 内存中用 ID 区分同一发言人；生成请求时只发送临时编号。
-+        if let Ok(mut memory) = self.contexts.lock() {
-+            memory.capture(
-+                room_id,
-+                &settings,
-+                event.event_id.as_str(),
-+                when,
-+                Some(event.sender.as_str()),
-+                body,
-+            );
-+        }
-+    }
-+
-+    /// 只有新发的纯文本可送模型；主动接话额外验证人、提及与卡内概率，不回读历史。
++    /// 只把准许触发的新文字交给模型，不回读聊天历史。
 +    async fn on_message(
 +        &self,
 +        bot: &Bot,
@@ -1006,17 +819,15 @@ new file mode 100644
 +                generation.is_ok(),
 +                trigger,
 +            );
-+        let (generation, notice) = match decision {
-+            Decision::Model => (generation.ok(), None),
-+            _ if trigger == Trigger::Ambient => return Ok(()),
-+            Decision::RoomLimited => (None, Some("本房间调用太快，稍后再试。")),
-+            Decision::Busy => (None, Some("角色正在回复，稍后再试。")),
-+            Decision::Ignore => return Ok(()),
++        // 限频或忙碌仍拒绝生成，不再往群里发操作提示。
++        if !matches!(decision, Decision::Model) {
++            return Ok(());
++        }
++        let Ok(generation) = generation else {
++            return Ok(());
 +        };
 +        let mut reply_context = None;
-+        let reply = if let Some(notice) = notice {
-+            notice.to_owned()
-+        } else {
++        let reply = {
 +            let agent = bot.agent_manager().only_static_agent().ok_or_else(|| {
 +                CallbackError::Unknown("Tavern pilot static agent is missing".into())
 +            })?;
@@ -1124,25 +935,19 @@ new file mode 100644
 +                }
 +                Ok(_) => {
 +                    tracing::warn!(elapsed = ?started.elapsed(), "Tavern model returned empty or oversized text");
-+                    if trigger == Trigger::Ambient {
-+                        return Ok(());
-+                    }
-+                    "角色暂时无法回复。".to_owned()
++                    return Ok(());
 +                }
 +                Err(err) => {
 +                    let request_error = err.downcast_ref::<reqwest::Error>();
 +                    let status = request_error.and_then(reqwest::Error::status);
 +                    let timeout = request_error.is_some_and(reqwest::Error::is_timeout);
 +                    tracing::warn!(elapsed = ?started.elapsed(), ?status, timeout, "Tavern model generation failed");
-+                    if trigger == Trigger::Ambient {
-+                        return Ok(());
-+                    }
-+                    gateway_notice(status.map(|code| code.as_u16())).to_owned()
++                    return Ok(());
 +                }
 +            }
 +        };
 +
-+        // 用纯文本机器人通知回复，避免把模型输出当作 HTML、外部媒体或新的提及。
++        // 只发送实际聊天回复，继续用纯文本避免 HTML、外部媒体或新的提及。
 +        let mut content = RoomMessageEventContent::notice_plain(reply);
 +        let messaging = bot.matrix_link().messaging();
 +        let sent_at_ms = Utc::now().timestamp_millis();
@@ -1173,116 +978,6 @@ new file mode 100644
 +    }
 +}
 +
-+/// 只看 SDK 本地已同步的房间状态；原生创建者不是本次配置的发送人则不启用。
-+async fn context_settings(room: &Room) -> Option<Settings> {
-+    if room.state() != RoomState::Joined
-+        || !matches!(room.encryption_state(), EncryptionState::Encrypted)
-+    {
-+        return None;
-+    }
-+    let RawAnySyncOrStrippedState::Sync(raw) = room
-+        .get_state_event(StateEventType::from(EVENT), "")
-+        .await
-+        .ok()??
-+    else {
-+        return None;
-+    };
-+    let state: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
-+    let content = state.get("content")?;
-+    if content.get("enabled")?.as_bool() != Some(true)
-+        || state.pointer("/unsigned/redacted_because").is_some()
-+    {
-+        return None;
-+    }
-+    let RawAnySyncOrStrippedState::Sync(create) = room
-+        .get_state_event(StateEventType::RoomCreate, "")
-+        .await
-+        .ok()??
-+    else {
-+        return None;
-+    };
-+    let creator: serde_json::Value = serde_json::from_str(create.json().get()).ok()?;
-+    if state.get("sender")?.as_str()? != creator.get("sender")?.as_str()? {
-+        return None;
-+    }
-+    let max_messages = usize::try_from(content.get("max_messages")?.as_u64()?).ok()?;
-+    let max_minutes = content.get("max_minutes")?.as_i64()?;
-+    if !(1..=20).contains(&max_messages) || !(1..=30).contains(&max_minutes) {
-+        return None;
-+    }
-+    Some(Settings {
-+        epoch: state.get("event_id")?.as_str()?.to_owned(),
-+        since_ms: state.get("origin_server_ts")?.as_i64()?,
-+        max_messages,
-+        max_minutes,
-+        exclude_mentions_to_others: content.get("exclude_mentions_to_others")?.as_bool()?,
-+    })
-+}
-+
-+struct MemoryPolicy {
-+    creator: String,
-+    enabled: bool,
-+    epoch: String,
-+}
-+
-+impl MemoryPolicy {
-+    /// 将房间开关版本与机器人入房版本绑定；重启仍是同一代，退房再加入则另起一代。
-+    fn scope(&self, join_id: &str) -> String {
-+        format!("{join_id}:{}", self.epoch)
-+    }
-+}
-+
-+/// 无配置默认开；只有房间创建者本人写入且未撤回的正式状态可更改默认。未知状态不读写。
-+async fn memory_policy(room: &Room) -> Option<MemoryPolicy> {
-+    let RawAnySyncOrStrippedState::Sync(create) = room
-+        .get_state_event(StateEventType::RoomCreate, "")
-+        .await
-+        .ok()??
-+    else {
-+        return None;
-+    };
-+    let creator: serde_json::Value = serde_json::from_str(create.json().get()).ok()?;
-+    let creator = creator.get("sender")?.as_str()?.to_owned();
-+    let state = room
-+        .get_state_event(StateEventType::from(room_memory::EVENT), "")
-+        .await
-+        .ok()?;
-+    let Some(state) = state else {
-+        return Some(MemoryPolicy {
-+            creator,
-+            enabled: true,
-+            epoch: "default".to_owned(),
-+        });
-+    };
-+    let RawAnySyncOrStrippedState::Sync(raw) = state else {
-+        return None;
-+    };
-+    let state: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
-+    let epoch = state.get("event_id")?.as_str()?.to_owned();
-+    let enabled = state.get("sender")?.as_str()? == creator
-+        && state.pointer("/unsigned/redacted_because").is_none()
-+        && state
-+            .pointer("/content/enabled")
-+            .and_then(serde_json::Value::as_bool)
-+            == Some(true);
-+    Some(MemoryPolicy {
-+        creator,
-+        enabled,
-+        epoch,
-+    })
-+}
-+
-+/// 房间说明和控制回执都走 Matrix 加密房间，不调用生成或计费入口。
-+async fn send_memory_notice(room: &Room, txn: OwnedTransactionId, notice: String) -> bool {
-+    tokio::time::timeout(
-+        Duration::from_secs(3),
-+        room.send(RoomMessageEventContent::notice_plain(notice))
-+            .with_transaction_id(txn),
-+    )
-+    .await
-+    .is_ok_and(|result| result.is_ok())
-+}
-+
 +fn is_explicit_mention(bot: &Bot, event: &OriginalSyncRoomMessageEvent) -> bool {
 +    event
 +        .content
@@ -1311,10 +1006,9 @@ new file mode 100644
 +}
 diff --git a/src/bot/tavern_admission.rs b/src/bot/tavern_admission.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2c02bd93971ea50629a8e96e10ec171f074111a4
 --- /dev/null
 +++ b/src/bot/tavern_admission.rs
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,211 @@
 +use std::collections::HashMap;
 +
 +const MAX_EVENT_AGE_MS: i64 = 120_000;
@@ -1420,34 +1114,9 @@ index 0000000000000000000000000000000000000000..2c02bd93971ea50629a8e96e10ec171f
 +        && (0..=MAX_EVENT_AGE_MS).contains(&now_ms.saturating_sub(timestamp_ms))
 +}
 +
-+/// 付费网关各类拒绝仅反馈可操作原因，不把上游错误正文或凭据发回房间。
-+pub(super) fn gateway_notice(status: Option<u16>) -> &'static str {
-+    match status {
-+        Some(403) => "本房间尚未启用该付费角色，或使用授权已撤销。",
-+        Some(402) => "本房间的角色额度或余额不足。",
-+        Some(429) => "模型服务调用太频繁，请稍后再试。",
-+        _ => "角色暂时无法回复。",
-+    }
-+}
-+
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+
-+    #[test]
-+    fn paid_gateway_status_has_small_user_notice_and_no_body() {
-+        assert_eq!(
-+            gateway_notice(Some(403)),
-+            "本房间尚未启用该付费角色，或使用授权已撤销。"
-+        );
-+        assert_eq!(gateway_notice(Some(402)), "本房间的角色额度或余额不足。");
-+        assert_eq!(
-+            gateway_notice(Some(429)),
-+            "模型服务调用太频繁，请稍后再试。"
-+        );
-+        assert_eq!(gateway_notice(Some(401)), gateway_notice(Some(503)));
-+        assert_eq!(gateway_notice(None), "角色暂时无法回复。");
-+    }
 +
 +    #[test]
 +    fn rate_is_per_room_and_busy_does_not_queue_or_charge() {
@@ -1896,7 +1565,7 @@ diff --git a/src/bot/tavern_context.rs b/src/bot/tavern_context.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/bot/tavern_context.rs
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,353 @@
 +use std::collections::{HashMap, VecDeque};
 +
 +pub(super) const EVENT: &str = "space.pingxingxian.tavern.sakana_context";
@@ -1925,21 +1594,13 @@ new file mode 100644
 +struct RoomContext {
 +    settings: Settings,
 +    last_seen: i64,
-+    ready: bool,
-+    announcing: bool,
++    starts_at: i64,
 +    entries: VecDeque<Entry>,
 +}
 +
 +#[derive(Default)]
 +pub(super) struct Contexts {
 +    rooms: HashMap<String, RoomContext>,
-+}
-+
-+#[derive(PartialEq, Eq)]
-+pub(super) enum Notice {
-+    Ready,
-+    Send,
-+    Waiting,
 +}
 +
 +impl Contexts {
@@ -1952,62 +1613,45 @@ new file mode 100644
 +        self.rooms.retain(|_, s| {
 +            let first = now.saturating_sub(s.settings.max_minutes * 60_000);
 +            s.entries.retain(|e| e.when >= first);
-+            s.announcing || s.last_seen >= first
++            s.last_seen >= first
 +        });
 +    }
 +
-+    /// 准备新一代设置；公开告知成功之前不接收聊天正文。
-+    pub fn notice(&mut self, room: &str, settings: &Settings, now: i64) -> Notice {
++    /// 创建新一代缓存；第一条只登记状态，不收录进背景。
++    pub fn prepare(&mut self, room: &str, settings: &Settings, when: i64, now: i64) -> bool {
 +        self.expire(now);
-+        if self
++        if let Some(state) = self
 +            .rooms
-+            .get(room)
-+            .is_some_and(|p| p.settings != *settings)
++            .get_mut(room)
++            .filter(|state| state.settings == *settings)
 +        {
-+            self.clear(room);
++            state.last_seen = now;
++            return true;
 +        }
-+        if !self.rooms.contains_key(room) && self.rooms.len() >= MAX_ROOMS {
++        self.clear(room);
++        if self.rooms.len() >= MAX_ROOMS {
 +            if let Some(old) = self
 +                .rooms
 +                .iter()
-+                .filter(|(_, c)| !c.announcing)
-+                .min_by_key(|(_, c)| c.last_seen)
-+                .map(|(k, _)| k.clone())
++                .min_by_key(|(_, s)| s.last_seen)
++                .map(|(id, _)| id.clone())
 +            {
 +                self.clear(&old);
-+            } else {
-+                return Notice::Waiting;
 +            }
 +        }
-+        let state = self
-+            .rooms
-+            .entry(room.to_owned())
-+            .or_insert_with(|| RoomContext {
++        self.rooms.insert(
++            room.to_owned(),
++            RoomContext {
 +                settings: settings.clone(),
 +                last_seen: now,
-+                ready: false,
-+                announcing: false,
++                starts_at: when,
 +                entries: VecDeque::new(),
-+            });
-+        state.last_seen = now;
-+        if state.ready {
-+            Notice::Ready
-+        } else if state.announcing {
-+            Notice::Waiting
-+        } else {
-+            state.announcing = true;
-+            Notice::Send
-+        }
++            },
++        );
++        false
 +    }
 +
-+    pub fn notice_result(&mut self, room: &str, settings: &Settings, ready: bool) {
-+        if let Some(s) = self.rooms.get_mut(room).filter(|s| s.settings == *settings) {
-+            s.ready = ready;
-+            s.announcing = false;
-+        }
-+    }
-+
-+    /// 只收录本房开启并告知后的实时纯文本；speaker 缺省代表已成功发出的 Sakana 回复。
++    /// 只收录本房开启后新的实时纯文本；speaker 缺省代表已成功发出的 Sakana 回复。
 +    /// id 使用 Matrix 事件 ID；沿用同房、同代、字节与条数限制，不回读历史。
 +    pub fn capture(
 +        &mut self,
@@ -2018,15 +1662,12 @@ new file mode 100644
 +        speaker: Option<&str>,
 +        text: &str,
 +    ) {
-+        let Some(s) = self
-+            .rooms
-+            .get_mut(room)
-+            .filter(|s| s.ready && s.settings == *settings)
-+        else {
++        let Some(s) = self.rooms.get_mut(room).filter(|s| s.settings == *settings) else {
 +            return;
 +        };
 +        let body = text.trim();
 +        if when < settings.since_ms
++            || when <= s.starts_at
 +            || body.is_empty()
 +            || body.len() > MAX_ENTRY_BYTES
 +            || s.entries.iter().any(|e| e.id == id)
@@ -2067,7 +1708,7 @@ new file mode 100644
 +        let s = self
 +            .rooms
 +            .get_mut(room)
-+            .filter(|s| s.ready && s.settings == *settings)?;
++            .filter(|s| s.settings == *settings)?;
 +        s.last_seen = now;
 +        let first = settings
 +            .since_ms
@@ -2145,9 +1786,15 @@ new file mode 100644
 +        };
 +        let mut s = Contexts::default();
 +        assert!(s.prompt("a", &a, 300, 300, None, "新消息", 4096).is_none());
-+        assert!(s.notice("a", &a, 300) == Notice::Send);
-+        s.capture("a", &a, "$notified_late", 110, Some("人"), "没告知前不可用");
-+        s.notice_result("a", &a, true);
++        assert!(!s.prepare("a", &a, 120, 120));
++        s.capture(
++            "a",
++            &a,
++            "$before_start",
++            110,
++            Some("人"),
++            "创建缓存前不可用",
++        );
 +        s.capture("a", &a, "$old", 99, Some("人"), "启用前不可用");
 +        s.capture("a", &a, "$one", 200, Some("甲"), "今晚开荒");
 +        s.capture("a", &a, "$two", 210, Some("乙"), "九点");
@@ -2179,24 +1826,47 @@ new file mode 100644
 +            exclude_mentions_to_others: true,
 +        };
 +        let mut s = Contexts::default();
-+        assert!(s.notice("room", &settings, 200) == Notice::Send);
-+        s.capture("room", &settings, "$before", 210, None, "告知前的机器人回复");
-+        assert!(s.prompt("room", &settings, 220, 220, None, "不是", 4096).is_none());
-+        s.notice_result("room", &settings, true);
-+        s.capture("room", &settings, "$question", 240, None, "TA 是米哈游游戏里的角色吗？");
++        assert!(!s.prepare("room", &settings, 200, 200));
++        s.capture(
++            "room",
++            &settings,
++            "$before",
++            200,
++            None,
++            "缓存开启前的机器人回复",
++        );
++        assert!(
++            s.prompt("room", &settings, 220, 220, None, "不是", 4096)
++                .is_none()
++        );
++        s.capture(
++            "room",
++            &settings,
++            "$question",
++            240,
++            None,
++            "TA 是米哈游游戏里的角色吗？",
++        );
 +        s.capture("room", &settings, "$member", 250, Some("甲"), "一起猜吧");
 +        for reference in [None, Some("$question")] {
-+            let prompt = s.prompt("room", &settings, 260, 260, reference, "不是", 4096).unwrap();
++            let prompt = s
++                .prompt("room", &settings, 260, 260, reference, "不是", 4096)
++                .unwrap();
 +            assert!(prompt.contains("Sakana（先前回复）：TA 是米哈游游戏里的角色吗？"));
 +            assert!(prompt.contains("群成员1：一起猜吧"));
-+            assert!(!prompt.contains("告知前"));
++            assert!(!prompt.contains("缓存开启前"));
 +            assert!(prompt.ends_with("当前消息（请回复这一条）：\n不是"));
 +        }
 +        s.forget("room", "$question");
-+        let prompt = s.prompt("room", &settings, 270, 270, Some("$question"), "不是", 4096).unwrap();
++        let prompt = s
++            .prompt("room", &settings, 270, 270, Some("$question"), "不是", 4096)
++            .unwrap();
 +        assert!(!prompt.contains("Sakana（先前回复）"));
 +        settings.epoch = "new".into();
-+        assert!(s.prompt("room", &settings, 280, 280, None, "不是", 4096).is_none());
++        assert!(
++            s.prompt("room", &settings, 280, 280, None, "不是", 4096)
++                .is_none()
++        );
 +    }
 +
 +    #[test]
@@ -2227,11 +1897,17 @@ new file mode 100644
 +            exclude_mentions_to_others: true,
 +        };
 +        let mut s = Contexts::default();
-+        s.notice("room", &settings, 120_000);
-+        s.notice_result("room", &settings, true);
++        s.prepare("room", &settings, 500, 119_000);
 +        s.capture("room", &settings, "$old", 1_000, Some("甲"), "超出时间");
 +        s.capture("room", &settings, "$near", 119_000, Some("乙"), "最近背景");
-+        s.capture("room", &settings, "$current", 120_000, Some("乙"), "当前问题");
++        s.capture(
++            "room",
++            &settings,
++            "$current",
++            120_000,
++            Some("乙"),
++            "当前问题",
++        );
 +        let prompt = s
 +            .prompt("room", &settings, 120_000, 120_000, None, "当前问题", 4096)
 +            .unwrap();
@@ -2388,11 +2064,11 @@ new file mode 100644
 +impl Control {
 +    pub(super) fn parse(body: &str) -> Option<Self> {
 +        match body {
-+            "!sakana-memory view" => Some(Self::View),
-+            "!sakana-memory forget" => Some(Self::Forget),
-+            "!sakana-memory pause" => Some(Self::Pause),
-+            "!sakana-memory resume" => Some(Self::Resume),
-+            "!sakana-memory clear-room" => Some(Self::ClearRoom),
++            "view" => Some(Self::View),
++            "forget" => Some(Self::Forget),
++            "pause" => Some(Self::Pause),
++            "resume" => Some(Self::Resume),
++            "clear-room" => Some(Self::ClearRoom),
 +            _ => None,
 +        }
 +    }
@@ -2478,7 +2154,7 @@ new file mode 100644
 +        }
 +    }
 +
-+    /// 群内告知成功后才开收；记录时间防止并发处理的告知前消息被收录。
++    /// 房间说明可按正式状态显示后才开收；记录时间防止并发处理的告知前消息被收录。
 +    pub(super) fn announced(&mut self, room: &str, scope: &str, now: i64) {
 +        if let Some(state) = self.matching_mut(room, scope) {
 +            if state.announced_at.is_none() {
@@ -2935,3 +2611,427 @@ new file mode 100644
 +        fs::remove_dir(dir).unwrap();
 +    }
 +}
+diff --git a/src/bot/tavern_disclosure.rs b/src/bot/tavern_disclosure.rs
+new file mode 100644
+--- /dev/null
++++ b/src/bot/tavern_disclosure.rs
+@@ -0,0 +1,411 @@
++use std::{
++    collections::{BTreeMap, HashMap},
++    sync::{Arc, Mutex},
++    time::Duration,
++};
++
++use chrono::Utc;
++use mxlink::matrix_sdk::{
++    EncryptionState, Room, RoomState,
++    deserialized_responses::{EncryptionInfo, RawAnySyncOrStrippedState, SyncOrStrippedState},
++    ruma::{
++        OwnedDeviceId, OwnedRoomId, OwnedUserId,
++        events::{
++            AnyToDeviceEvent, AnyToDeviceEventContent, StateEventType, SyncStateEvent,
++            ToDeviceEventType,
++            room::{
++                member::{MembershipState, RoomMemberEventContent},
++                message::{
++                    MessageType, OriginalSyncRoomMessageEvent, Relation,
++                    sanitize::remove_plain_reply_fallback,
++                },
++            },
++        },
++        serde::Raw,
++        to_device::DeviceIdOrAllDevices,
++    },
++};
++
++use super::{
++    Bot, TavernPilot, is_new, joined_after, local_main_sender,
++    room_context::{EVENT, Settings},
++    room_memory::{self, Control},
++};
++
++const REQUEST: &str = "space.pingxingxian.tavern.sakana_memory.request";
++const RESULT: &str = "space.pingxingxian.tavern.sakana_memory.result";
++const REQUEST_AGE_MS: i64 = 20_000;
++const MAX_SEEN: usize = 128;
++
++type SeenRequests = Arc<Mutex<HashMap<(OwnedUserId, String), i64>>>;
++
++#[derive(serde::Deserialize)]
++struct ControlEvent {
++    #[serde(rename = "type")]
++    kind: String,
++    sender: OwnedUserId,
++    content: ControlRequest,
++}
++
++#[derive(serde::Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct ControlRequest {
++    id: String,
++    room: OwnedRoomId,
++    device: OwnedDeviceId,
++    action: String,
++    sent_at: i64,
++}
++
++/// 记忆设置走设备加密；群聊不接收命令或回执，不触发生成或计费。
++pub(super) fn attach_private_controls(bot: &Bot, started_at: i64) {
++    let owner = bot.clone();
++    let seen = SeenRequests::default();
++    bot.matrix_link().client().add_event_handler(
++        move |event: Raw<AnyToDeviceEvent>, encryption: Option<EncryptionInfo>| {
++            let owner = owner.clone();
++            let seen = seen.clone();
++            async move {
++                if let Some(encryption) = encryption {
++                    handle_control(&owner, &seen, event, encryption, started_at).await;
++                }
++            }
++        },
++    );
++}
++
++async fn handle_control(
++    bot: &Bot,
++    seen: &SeenRequests,
++    event: Raw<AnyToDeviceEvent>,
++    encryption: EncryptionInfo,
++    started_at: i64,
++) {
++    let raw = event.json().get();
++    if raw.len() > 4096 {
++        return;
++    }
++    let Ok(event) = serde_json::from_str::<ControlEvent>(raw) else {
++        return;
++    };
++    let ControlRequest {
++        id,
++        room,
++        device,
++        action,
++        sent_at,
++    } = event.content;
++    let sender = event.sender;
++    let now = Utc::now().timestamp_millis();
++    if event.kind != REQUEST
++        || encryption.sender != sender
++        || encryption.sender_device.as_deref() != Some(&*device)
++        || !local_main_sender(
++            sender.localpart(),
++            sender.server_name() == bot.user_id().server_name(),
++        )
++        || id.len() != 36
++        || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
++        || sent_at < started_at
++        || sent_at < now.saturating_sub(REQUEST_AGE_MS)
++        || sent_at > now.saturating_add(5_000)
++    {
++        return;
++    }
++    let Some(control) = Control::parse(&action) else {
++        return;
++    };
++    let client = bot.matrix_link().client();
++    let Some(joined_room) = client.get_room(&room) else {
++        return;
++    };
++    let Ok(Some((_, join_id))) = joined_after(&joined_room, bot.user_id()).await else {
++        return;
++    };
++    let Ok(Some(member)) = joined_room
++        .get_state_event_static_for_key::<RoomMemberEventContent, _>(&*sender)
++        .await
++    else {
++        return;
++    };
++    if !matches!(member.deserialize(), Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(member))) if member.content.membership == MembershipState::Join)
++    {
++        return;
++    }
++    let Some(policy) = memory_policy(&joined_room).await else {
++        return;
++    };
++    if matches!(control, Control::ClearRoom) && policy.creator != sender.as_str() {
++        return;
++    }
++    // 限制短期去重容量；设备重投或浏览器过期请求不重复执行写操作。
++    let accepted = seen.lock().ok().is_some_and(|mut seen| {
++        seen.retain(|_, expires| *expires >= now);
++        if seen.len() >= MAX_SEEN {
++            return false;
++        }
++        if let std::collections::hash_map::Entry::Vacant(entry) =
++            seen.entry((sender.clone(), id.clone()))
++        {
++            entry.insert(sent_at + REQUEST_AGE_MS);
++            return true;
++        }
++        false
++    });
++    if !accepted {
++        return;
++    }
++    let scope = policy.enabled.then(|| policy.scope(join_id.as_str()));
++    let key = room.to_string();
++    let member = sender.to_string();
++    let text = bot
++        .tavern_pilot()
++        .archive_write(move |archive| {
++            archive.control(&key, scope.as_deref(), &member, control, now)
++        })
++        .await
++        .unwrap_or_else(|| "没能处理这次操作，请稍后重试。".into());
++    let Ok(content) = Raw::<AnyToDeviceEventContent>::from_json_string(
++        serde_json::json!({
++            "id": id, "room": room, "text": text,
++        })
++        .to_string(),
++    ) else {
++        return;
++    };
++    let kind = ToDeviceEventType::from(RESULT);
++    let recipients = BTreeMap::from([(sender, vec![DeviceIdOrAllDevices::DeviceId(device)])]);
++    let sent = tokio::time::timeout(
++        Duration::from_secs(5),
++        client.send_encrypted_to_device(&kind, recipients, content),
++    )
++    .await;
++    if !matches!(sent, Ok(Ok(failed)) if failed.is_empty()) {
++        tracing::warn!("Sakana private memory result not delivered");
++    }
++}
++
++impl TavernPilot {
++    /// 说明取自正式房间状态；保留档案已有起点，换设置后先登记新起点再收录。
++    pub(super) async fn observe_memory(
++        &self,
++        bot: &Bot,
++        room: &Room,
++        event: &OriginalSyncRoomMessageEvent,
++        started_at: i64,
++    ) {
++        let body = match (&event.content.msgtype, &event.content.relates_to) {
++            (MessageType::Text(text), None) => text.body.as_str(),
++            (MessageType::Text(text), Some(Relation::Reply(_))) => {
++                remove_plain_reply_fallback(&text.body)
++            }
++            _ => return,
++        };
++        if !local_main_sender(
++            event.sender.localpart(),
++            event.sender.server_name() == bot.user_id().server_name(),
++        ) {
++            return;
++        }
++        let Ok(Some((joined, join_id))) = joined_after(room, bot.user_id()).await else {
++            return;
++        };
++        let when: u64 = event.origin_server_ts.0.into();
++        let Ok(when) = i64::try_from(when) else {
++            return;
++        };
++        let now = Utc::now().timestamp_millis();
++        if !is_new(when, started_at, joined, now) {
++            return;
++        }
++        let Some(policy) = memory_policy(room).await.filter(|p| p.enabled) else {
++            return;
++        };
++        let scope = policy.scope(join_id.as_str());
++        let key = room.room_id().to_string();
++        let member = event.sender.to_string();
++        let source = event.event_id.to_string();
++        let body = (body.len() <= 1024).then(|| body.to_owned());
++        self.archive_write(move |archive| match archive.prepare(&key, &scope) {
++            Some(true) => {
++                if let Some(body) = body {
++                    archive.observe(&key, &scope, &member, &source, when, &body);
++                }
++            }
++            Some(false) => archive.announced(&key, &scope, now),
++            None => (),
++        })
++        .await;
++    }
++
++    /// 只收录房间说明已可依据状态显示后的实时同房文字；不为收录调用模型。
++    pub(super) async fn observe_context(
++        &self,
++        bot: &Bot,
++        room: &Room,
++        event: &OriginalSyncRoomMessageEvent,
++        started_at: i64,
++    ) {
++        let room_id = room.room_id().as_str();
++        let Some(settings) = context_settings(room).await else {
++            if let Ok(mut memory) = self.contexts.lock() {
++                memory.clear(room_id);
++            }
++            return;
++        };
++        if !local_main_sender(
++            event.sender.localpart(),
++            event.sender.server_name() == bot.user_id().server_name(),
++        ) {
++            return;
++        }
++        let MessageType::Text(text) = &event.content.msgtype else {
++            return;
++        };
++        // 主题线程和房间主线保持隔离；只记普通文本与主线回复，不记编辑或附件。
++        let body = match &event.content.relates_to {
++            None => text.body.as_str(),
++            Some(Relation::Reply(_)) => remove_plain_reply_fallback(&text.body),
++            _ => return,
++        };
++        let when: u64 = event.origin_server_ts.0.into();
++        let Ok(when) = i64::try_from(when) else {
++            return;
++        };
++        let now = Utc::now().timestamp_millis();
++        let Ok(Some((joined, _))) = joined_after(room, bot.user_id()).await else {
++            return;
++        };
++        if !is_new(when, started_at, joined, now) || when < settings.since_ms {
++            return;
++        }
++        // 房间资料直接读取已同步的设置；不再等发送群消息，首次仍不收录。
++        if !self
++            .contexts
++            .lock()
++            .ok()
++            .is_some_and(|mut memory| memory.prepare(room_id, &settings, when, now))
++        {
++            return;
++        }
++        // 只过滤背景里真正 @ 其他成员的消息；不按昵称猜测，也不改变当前点名分发。
++        if event.content.mentions.as_ref().is_some_and(|m| {
++            settings.excludes_mention_to_others(
++                bot.user_id().as_str(),
++                m.user_ids.iter().map(|id| id.as_str()),
++            )
++        }) {
++            return;
++        }
++        // 内存中用 ID 区分同一发言人；生成请求时只发送临时编号。
++        if let Ok(mut memory) = self.contexts.lock() {
++            memory.capture(
++                room_id,
++                &settings,
++                event.event_id.as_str(),
++                when,
++                Some(event.sender.as_str()),
++                body,
++            );
++        }
++    }
++}
++
++/// 只看 SDK 本地已同步的房间状态；原生创建者不是本次配置的发送人则不启用。
++pub(super) async fn context_settings(room: &Room) -> Option<Settings> {
++    if room.state() != RoomState::Joined
++        || !matches!(room.encryption_state(), EncryptionState::Encrypted)
++    {
++        return None;
++    }
++    let RawAnySyncOrStrippedState::Sync(raw) = room
++        .get_state_event(StateEventType::from(EVENT), "")
++        .await
++        .ok()??
++    else {
++        return None;
++    };
++    let state: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
++    let content = state.get("content")?;
++    if content.get("enabled")?.as_bool() != Some(true)
++        || state.pointer("/unsigned/redacted_because").is_some()
++    {
++        return None;
++    }
++    let RawAnySyncOrStrippedState::Sync(create) = room
++        .get_state_event(StateEventType::RoomCreate, "")
++        .await
++        .ok()??
++    else {
++        return None;
++    };
++    let creator: serde_json::Value = serde_json::from_str(create.json().get()).ok()?;
++    if state.get("sender")?.as_str()? != creator.get("sender")?.as_str()? {
++        return None;
++    }
++    let max_messages = usize::try_from(content.get("max_messages")?.as_u64()?).ok()?;
++    let max_minutes = content.get("max_minutes")?.as_i64()?;
++    if !(1..=20).contains(&max_messages) || !(1..=30).contains(&max_minutes) {
++        return None;
++    }
++    Some(Settings {
++        epoch: state.get("event_id")?.as_str()?.to_owned(),
++        since_ms: state.get("origin_server_ts")?.as_i64()?,
++        max_messages,
++        max_minutes,
++        exclude_mentions_to_others: content.get("exclude_mentions_to_others")?.as_bool()?,
++    })
++}
++
++pub(super) struct MemoryPolicy {
++    creator: String,
++    pub(super) enabled: bool,
++    epoch: String,
++}
++
++impl MemoryPolicy {
++    /// 将房间开关版本与机器人入房版本绑定；重启仍是同一代，退房再加入则另起一代。
++    pub(super) fn scope(&self, join_id: &str) -> String {
++        format!("{join_id}:{}", self.epoch)
++    }
++}
++
++/// 无配置默认开；只有房间创建者本人写入且未撤回的正式状态可更改默认。未知状态不读写。
++pub(super) async fn memory_policy(room: &Room) -> Option<MemoryPolicy> {
++    let RawAnySyncOrStrippedState::Sync(create) = room
++        .get_state_event(StateEventType::RoomCreate, "")
++        .await
++        .ok()??
++    else {
++        return None;
++    };
++    let creator: serde_json::Value = serde_json::from_str(create.json().get()).ok()?;
++    let creator = creator.get("sender")?.as_str()?.to_owned();
++    let state = room
++        .get_state_event(StateEventType::from(room_memory::EVENT), "")
++        .await
++        .ok()?;
++    let Some(state) = state else {
++        return Some(MemoryPolicy {
++            creator,
++            enabled: true,
++            epoch: "default".to_owned(),
++        });
++    };
++    let RawAnySyncOrStrippedState::Sync(raw) = state else {
++        return None;
++    };
++    let state: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
++    let epoch = state.get("event_id")?.as_str()?.to_owned();
++    let enabled = state.get("sender")?.as_str()? == creator
++        && state.pointer("/unsigned/redacted_because").is_none()
++        && state
++            .pointer("/content/enabled")
++            .and_then(serde_json::Value::as_bool)
++            == Some(true);
++    Some(MemoryPolicy {
++        creator,
++        enabled,
++        epoch,
++    })
++}
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -25,3 +25,3 @@
+ # We'd rather not depend on this, but we cannot use the ruma-events EventContent macro without it.
+-matrix-sdk = { version = "0.19.1", default-features = false }
++matrix-sdk = { version = "0.19.1", default-features = false, features = ["experimental-send-custom-to-device"] }
+ mime_guess = "2.0.*"
