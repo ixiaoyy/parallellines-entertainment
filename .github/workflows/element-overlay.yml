@@ -31,7 +31,10 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'ixiaoyy/parallellines-entertainment'
+    # 自动发布启用后，主站任务负责构建；手动候选仍保留，不构建两遍。
+    if: >-
+      github.repository == 'ixiaoyy/parallellines-entertainment' &&
+      (github.event_name != 'push' || vars.TAVERN_AUTO_DEPLOY != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -124,3 +127,24 @@ jobs:
               printf -- '- [New candidate](%s)\n- Artifact digest: `sha256:%s`\n' "$BUILT_ARTIFACT" "$BUILT_DIGEST"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  dispatch:
+    if: >-
+      github.repository == 'ixiaoyy/parallellines-entertainment' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.TAVERN_AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Request the static-only build and release at this exact commit
+        env:
+          GH_TOKEN: ${{ secrets.TAVERN_WORKFLOW_DISPATCH_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Missing TAVERN_WORKFLOW_DISPATCH_TOKEN'; exit 1; }
+          # 本仓令牌只触发主站工作流；生产 SSH 凭据不进入这个仓库或触发任务。
+          timeout 30s gh workflow run tavern-deploy.yml --repo ixiaoyy/ParallelLines --ref main \
+            -f entertainment_ref="$GITHUB_SHA" -f source_push_run="$GITHUB_RUN_ID" \
+            -f deploy_element=true -f deploy_synapse_invites=false
