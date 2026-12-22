@@ -12,8 +12,10 @@ RUN git init --quiet \
     && test "$(git rev-parse HEAD)" = a5944371b6c4a952b350eb9d561202934735a475
 COPY strict-room-mentions.patch /tmp/tavern.patch
 RUN git apply --check /tmp/tavern.patch && git apply /tmp/tavern.patch
+COPY sakana-context.patch sakana-summary.patch /tmp/
+RUN git apply /tmp/sakana-context.patch && git apply /tmp/sakana-summary.patch
 
-ENV BAIBOT_VERSION=2026.11.18.0-tavern.6
+ENV BAIBOT_VERSION=2026.11.18.0-tavern.7
 ENV CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
 RUN --mount=type=cache,target=/cargo,sharing=locked \
     --mount=type=cache,target=/target,sharing=locked \

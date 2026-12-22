@@ -3,6 +3,7 @@ import { Button } from "@vector-im/compound-web";
 import { EventType, JoinRule, KnownMembership, RoomStateEvent, type MatrixClient, type Room } from "matrix-js-sdk/src/matrix";
 
 import Modal from "../../Modal";
+import { MatrixClientPeg } from "../../MatrixClientPeg";
 import BaseDialog from "../../components/views/dialogs/BaseDialog";
 import AccessibleButton from "../../components/views/elements/AccessibleButton";
 import { getCurrentLanguage } from "../../languageHandler";
@@ -10,6 +11,7 @@ import { isTavernClient } from "./RoomInvites";
 import { requestSakanaMemory, SAKANA, type MemoryAction } from "./SakanaMemoryControl";
 
 const CONTEXT_EVENT = "space.pingxingxian.tavern.sakana_context";
+const SUMMARY_EVENT = "space.pingxingxian.tavern.sakana_summary";
 const MEMORY_EVENT = "space.pingxingxian.tavern.sakana_memory";
 type Settings = { enabled: boolean; max_messages: number; max_minutes: number; exclude_mentions_to_others: boolean };
 const DEFAULT_SETTINGS: Settings = { enabled: false, max_messages: 8, max_minutes: 10, exclude_mentions_to_others: true };
@@ -17,6 +19,7 @@ const DEFAULT_SETTINGS: Settings = { enabled: false, max_messages: 8, max_minute
 declare module "matrix-js-sdk/src/types" {
     interface StateEvents {
         [CONTEXT_EVENT]: Settings;
+        [SUMMARY_EVENT]: { enabled: boolean; context_id: string; join_id: string };
         [MEMORY_EVENT]: { enabled: boolean };
     }
 }
@@ -48,6 +51,80 @@ function readSettings(room: Room): Settings {
         exclude_mentions_to_others: raw.exclude_mentions_to_others };
 }
 
+/** 付款许可仅对本次加入和当前短期设置有效，房间状态中不写入聊天或摘要。 */
+function summaryScope(room: Room) {
+    const state = room.currentState;
+    const context = state.getStateEvents(CONTEXT_EVENT, "")?.getId();
+    const join = state.getStateEvents(EventType.RoomMember, SAKANA)?.getId();
+    const event = state.getStateEvents(SUMMARY_EVENT, "");
+    const raw = event?.getContent();
+    const sender = event?.getSender();
+    const enabled = !!context && !!join && !!sender && raw?.enabled === true && raw.context_id === context &&
+        raw.join_id === join && room.getMember(sender)?.membership === KnownMembership.Join;
+    return { context, join, sender, enabled, id: event?.getId() };
+}
+
+/** 只挂在网关确认可修改模型的付款人弹窗中。开关独立生效，不随模型保存自动授权。 */
+export function SakanaSummaryConsent({ client, room, disabled }: {
+    client: MatrixClient; room: Room; disabled: boolean;
+}): JSX.Element | null {
+    const [status, setStatus] = useState("");
+    const [busy, setBusy] = useState(false);
+    const pending = useRef(false);
+    const [, refresh] = useState(0);
+    useEffect(() => {
+        const state = room.currentState;
+        const update = (): void => refresh(n => n + 1);
+        state.on(RoomStateEvent.Events, update);
+        return () => { state.off(RoomStateEvent.Events, update); };
+    }, [room]);
+
+    const me = client.getUserId();
+    if (!me || !canUse(room) || !isTavernClient(client)) return null;
+    const { context, join, id, enabled, sender } = summaryScope(room);
+    const settings = readSettings(room);
+    if (!settings.enabled || !context || !join) return <p>{copy(
+        "如需滚动摘要，请先让房主开启「参考最近聊天」。",
+        "Ask the room owner to enable recent chat before using summaries.",
+    )}</p>;
+    if (settings.max_messages < 7) return <p>{copy(
+        "滚动摘要需要房主把「参考最近聊天」设为至少 7 条。当前只裁剪历史。",
+        "Rolling summaries need a recent chat limit of at least 7 messages. History is trimmed for now.",
+    )}</p>;
+    const active = enabled && sender === me;
+    const allowed = room.currentState.maySendStateEvent(SUMMARY_EVENT, me);
+    const toggle = async (): Promise<void> => {
+        if (disabled || pending.current || !allowed || MatrixClientPeg.get() !== client || client.getUserId() !== me || !canUse(room)) return;
+        const latest = summaryScope(room);
+        if (latest.id !== id || latest.context !== context || latest.join !== join || !readSettings(room).enabled) {
+            setStatus(copy("房间设置已变化，请重新打开。", "Room settings changed. Reopen this dialog."));
+            return;
+        }
+        pending.current = true;
+        setBusy(true);
+        setStatus("");
+        try {
+            await client.sendStateEvent(room.roomId, SUMMARY_EVENT, { enabled: !active, context_id: context, join_id: join }, "");
+            setStatus(copy("设置已发送，以同步后的状态为准。", "Setting sent. The status updates after sync."));
+        } catch {
+            setStatus(copy("未确认保存结果，请重新打开核对。", "Could not confirm the change. Reopen to check."));
+        } finally {
+            pending.current = false;
+            setBusy(false);
+        }
+    };
+    return <>
+        <h3>{copy("滚动摘要", "Rolling summaries")}</h3>
+        <p>{copy("聊天较长时，Sakana 回复后可额外调用一次房间模型，每分钟最多一次。费用从你的余额扣除，计入本房间上限。不开启也会自动裁剪历史。",
+            "After replying in a long chat, Sakana may make one extra model call, at most once per minute. This uses your balance and room limit. History is trimmed even when off.")}</p>
+        <Button kind="secondary" type="button" disabled={busy || disabled || !allowed} onClick={toggle}>
+            {active ? copy("关闭付费摘要", "Turn off paid summaries") : copy("开启付费摘要", "Enable paid summaries")}
+        </Button>
+        {!allowed && <p>{copy("需要房间状态编辑权限，请联系房主。", "Ask the owner for permission to change room state.")}</p>}
+        {status && <p role="status">{status}</p>}
+    </>;
+}
+
 /** 房间说明复用正式设置；不发送消息，也不暴露成员的个人记录。 */
 export function SakanaRoomNotes({ room }: { room: Room }): JSX.Element | null {
     const [, refresh] = useState(0);
@@ -63,6 +140,10 @@ export function SakanaRoomNotes({ room }: { room: Room }): JSX.Element | null {
         <p>{copy("@ Sakana 时，你发给它的文字会交给 AI 生成回复。", "When you mention Sakana, your message is sent to an AI service for a reply.")}</p>
         {enabled && <p>{copy(`AI 也可能收到开启后最近 ${max_minutes} 分钟内的最多 ${max_messages} 条群聊文字。`,
             `The AI service may also receive up to ${max_messages} recent text messages from the last ${max_minutes} minutes, posted after this was enabled.`)}</p>}
+        {enabled && summaryScope(room).enabled && <p>{copy(
+            "Sakana 回复后，AI 还可能把上述范围内的较早消息整理为临时摘要，供后续回复使用。",
+            "After replying, Sakana may also ask the AI to summarize older messages within those limits for later replies.",
+        )}</p>}
         {remembers && <p>{copy("Sakana 最多记住 30 天的常聊话题和偏好，不保存原话。回复时可能把有关内容交给 AI。",
             "Sakana remembers recurring topics and preferences for up to 30 days, not the original messages. Relevant details may be sent to the AI service when it replies.")}</p>}
     </>;

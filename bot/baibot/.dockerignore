@@ -1,3 +1,5 @@
 *
 !Dockerfile
 !strict-room-mentions.patch
+!sakana-context.patch
+!sakana-summary.patch

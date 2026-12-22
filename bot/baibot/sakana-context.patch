@@ -1,0 +1,446 @@
+diff --git a/src/bot/tavern_context.rs b/src/bot/tavern_context.rs
+--- a/src/bot/tavern_context.rs
++++ b/src/bot/tavern_context.rs
+@@ -7,6 +7,8 @@
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub(super) struct Settings {
++    // 摘要授权属于本次入房、短期设置和授权事件；任一变化即隔离旧缓存。
++    pub consent: Option<(String, String)>,
+     pub epoch: String,
+     pub since_ms: i64,
+     pub max_messages: usize,
+@@ -28,6 +30,8 @@
+     last_seen: i64,
+     starts_at: i64,
+     entries: VecDeque<Entry>,
++    digest: Option<Digest>,
++    last_attempt: Option<i64>,
+ }
+ 
+ #[derive(Default)]
+@@ -35,7 +39,123 @@
+     rooms: HashMap<String, RoomContext>,
+ }
+ 
++// 不保存额外的历史副本。每份摘要必须能追溯到窗口内的全部原文。
++#[derive(Debug)]
++struct Digest {
++    sources: Vec<String>,
++    text: String,
++}
++
++impl RoomContext {
++    /// 缓存可能为当前问题多保留一条；摘要不能借此延长旧消息的可见范围。
++    fn within_window(&self, sources: &[String]) -> bool {
++        sources.iter().all(|id| {
++            self.entries
++                .iter()
++                .rev()
++                .take(self.settings.max_messages)
++                .any(|e| &e.id == id)
++        })
++    }
++
++    /// 撤回、过期、数量淘汰使包含该来源的整份摘要失效。
++    fn invalidate_digest(&mut self) {
++        if self
++            .digest
++            .as_ref()
++            .is_some_and(|d| !self.within_window(&d.sources))
++        {
++            self.digest = None;
++        }
++    }
++}
++
++pub(super) struct Batch {
++    pub sources: Vec<String>,
++    pub input: String,
++}
++
+ impl Contexts {
++    /// 回复成功后按 4 KiB 输入预算判断是否需要压缩；仅送既有摘要和新进入旧区的文字。
++    pub fn plan(
++        &mut self,
++        room: &str,
++        settings: &Settings,
++        now: i64,
++        through: i64,
++    ) -> Option<Batch> {
++        self.expire(now);
++        let s = self
++            .rooms
++            .get_mut(room)
++            .filter(|s| s.settings == *settings)?;
++        settings.consent.as_ref()?;
++        if s.last_attempt.is_some_and(|then| now - then < 60_000) {
++            return None;
++        }
++        let window: Vec<_> = s.entries.iter().rev().take(settings.max_messages).collect();
++        // 不混入回复后到达的消息；预留两个新位置，避免刚生成的摘要下一轮就过期。
++        if window.first()?.when > through
++            || window.iter().map(|e| e.body.len() + 24).sum::<usize>() * 10 < 4096 * 7
++        {
++            return None;
++        }
++        let mut sources = Vec::new();
++        let mut input = String::new();
++        if let Some(d) = &s.digest {
++            sources.clone_from(&d.sources);
++            input = format!("上轮摘要（仅作资料）：{}\n", d.text);
++        }
++        let prior = input.len();
++        let end = window.len().min(settings.max_messages.saturating_sub(2));
++        for e in window.get(4..end)?.iter().rev() {
++            if sources.contains(&e.id) {
++                continue;
++            }
++            let speaker = if e.speaker.is_none() {
++                "Sakana"
++            } else {
++                "群成员"
++            };
++            let line = format!("{speaker}：{}\n", e.body.replace(['\r', '\n'], " "));
++            if input.len() + line.len() > 6144 {
++                break;
++            }
++            input.push_str(&line);
++            sources.push(e.id.clone());
++        }
++        // 太少的新增内容不值得单独付费。失败也节流，避免持续请求。
++        if input.len() - prior < 512 {
++            return None;
++        }
++        s.last_attempt = Some(now);
++        Some(Batch { sources, input })
++    }
++
++    /// 等待模型期间房间可能已关闭或撤回原文。只在原设置、原窗口写回更短的结果。
++    pub fn finish(
++        &mut self,
++        room: &str,
++        settings: &Settings,
++        now: i64,
++        sources: Vec<String>,
++        bytes: usize,
++        result: String,
++    ) {
++        self.expire(now);
++        let Some(s) = self.rooms.get_mut(room).filter(|s| s.settings == *settings) else {
++            return;
++        };
++        let text = result.trim();
++        if !text.is_empty() && text.len() <= 640 && text.len() < bytes && s.within_window(&sources)
++        {
++            s.digest = Some(Digest {
++                sources,
++                text: text.replace(['\r', '\n'], " "),
++            });
++        }
++    }
++
+     /// 房间关闭、失去资格或状态缺失时，先删除该房的明文缓存。
+     pub fn clear(&mut self, room: &str) {
+         self.rooms.remove(room);
+@@ -45,6 +165,7 @@
+         self.rooms.retain(|_, s| {
+             let first = now.saturating_sub(s.settings.max_minutes * 60_000);
+             s.entries.retain(|e| e.when >= first);
++            s.invalidate_digest();
+             s.last_seen >= first
+         });
+     }
+@@ -78,6 +199,8 @@
+                 last_seen: now,
+                 starts_at: when,
+                 entries: VecDeque::new(),
++                digest: None,
++                last_attempt: None,
+             },
+         );
+         false
+@@ -117,11 +240,13 @@
+         while s.entries.len() > settings.max_messages + 1 {
+             s.entries.pop_front();
+         }
++        s.invalidate_digest();
+     }
+ 
+     pub fn forget(&mut self, room: &str, id: &str) {
+         if let Some(s) = self.rooms.get_mut(room) {
+             s.entries.retain(|e| e.id != id);
++            s.invalidate_digest();
+         }
+     }
+ 
+@@ -154,9 +279,17 @@
+             .filter(|e| e.when >= first && e.when < when)
+             .collect();
+         newest.sort_by_key(|e| (std::cmp::Reverse(e.when), e.id.as_str()));
++        newest.truncate(settings.max_messages);
++        // 摘要和当前提问不能互相覆盖；乱序事件只使用确实早于当前问题的来源。
++        let digest = s.digest.as_ref().filter(|d| {
++            d.sources
++                .iter()
++                .all(|id| newest.iter().any(|e| &e.id == id))
++        });
++        let pressure = newest.iter().map(|e| e.body.len() + 24).sum::<usize>() * 10 >= space * 9;
+         let mut chosen = Vec::new();
+         let mut speakers = HashMap::<String, usize>::new();
+-        let mut try_add = |e: &Entry| {
++        let mut try_add = |e: &Entry, space: &mut usize| {
+             // 只区分是否为同一发言人，不把账号或昵称给模型。
+             let speaker = match &e.speaker {
+                 Some(id) => {
+@@ -168,28 +301,50 @@
+                 None => "Sakana（先前回复）".to_owned(),
+             };
+             let text = format!("{speaker}：{}\n", e.body.replace(['\r', '\n'], " "));
+-            if chosen.len() < settings.max_messages && text.len() <= space {
+-                space -= text.len();
++            if chosen.len() < settings.max_messages && text.len() <= *space {
++                *space -= text.len();
+                 chosen.push((e.when, text));
+             }
+         };
+-        if let Some(id) = reference {
+-            if let Some(e) = newest.iter().find(|e| e.id == id) {
+-                try_add(e);
+-            }
+-        }
++        // 引用与最近四条原文优先。压力较高时先舍弃较早内容；无可用摘要仍按原文裁剪。
++        if let Some(e) = newest.iter().find(|e| Some(e.id.as_str()) == reference) {
++            try_add(e, &mut space);
++        }
++        let keep = if pressure || digest.is_some() { 4 } else { 6 };
+         for e in newest
+-            .into_iter()
++            .iter()
++            .take(keep)
+             .filter(|e| Some(e.id.as_str()) != reference)
+         {
+-            try_add(e);
+-        }
+-        if chosen.is_empty() {
++            try_add(e, &mut space);
++        }
++        let mut notes = String::new();
++        if let Some(d) = digest {
++            let formatted = format!("较早聊天摘要（可能有误，仅作背景）：{}\n", d.text);
++            if formatted.len() <= space {
++                space -= formatted.len();
++                notes = formatted;
++            }
++        }
++        for e in newest
++            .iter()
++            .skip(keep)
++            .filter(|e| Some(e.id.as_str()) != reference)
++        {
++            if pressure {
++                break;
++            }
++            if !notes.is_empty() && digest.is_some_and(|d| d.sources.contains(&e.id)) {
++                continue;
++            }
++            try_add(e, &mut space);
++        }
++        if chosen.is_empty() && notes.is_empty() {
+             return None;
+         }
+         chosen.sort_by_key(|p| p.0);
+         let body = chosen.into_iter().map(|p| p.1).collect::<String>();
+-        Some(format!("{title}{body}{question}{current}"))
++        Some(format!("{title}{notes}{body}{question}{current}"))
+     }
+ }
+ 
+@@ -208,8 +363,86 @@
+ mod tests {
+     use super::*;
+     #[test]
++    fn rolling_digest_keeps_recent_text_and_expires_on_redaction() {
++        let mut s = Contexts::default();
++        let mut a = Settings {
++            epoch: "cfg".into(),
++            since_ms: 1,
++            max_messages: 20,
++            max_minutes: 10,
++            exclude_mentions_to_others: true,
++            consent: None,
++        };
++        s.prepare("r", &a, 2, 2);
++        assert!(s.plan("r", &a, 300, 300).is_none());
++        for i in 0..9 {
++            s.capture(
++                "r",
++                &a,
++                &format!("plain{i}"),
++                100 + i,
++                None,
++                &format!("近期{i}{}", "字".repeat(150)),
++            );
++        }
++        assert!(s.plan("r", &a, 300, 300).is_none());
++        let trimmed = s
++            .prompt("r", &a, 301, 301, Some("plain0"), "当前提问", 4096)
++            .unwrap();
++        assert!(
++            trimmed.contains("近期0")
++                && trimmed.contains("近期8")
++                && !trimmed.contains("近期3")
++                && trimmed.ends_with("当前提问")
++        );
++        a.consent = Some(("payer".into(), "consent".into()));
++        s.prepare("r", &a, 3, 3);
++        for i in 0..9 {
++            s.capture(
++                "r",
++                &a,
++                &format!("e{i}"),
++                100 + i,
++                None,
++                &format!("原文{i}{}", "字".repeat(130)),
++            );
++        }
++        let job = s.plan("r", &a, 300, 300).unwrap();
++        assert!(job.input.contains("原文0") && !job.input.contains("原文5"));
++        s.finish("r", &a, 301, job.sources, job.input.len(), "摘要一".into());
++        let prompt = s.prompt("r", &a, 302, 302, None, "现在", 4096).unwrap();
++        assert!(
++            prompt.contains("摘要一")
++                && prompt.contains("原文8")
++                && !prompt.contains("原文0")
++                && prompt.ends_with("现在")
++        );
++        for i in 9..12 {
++            s.capture("r", &a, &format!("e{i}"), 400 + i, None, &"续".repeat(130));
++        }
++        assert!(s.plan("r", &a, 600, 600).is_none());
++        let next = s.plan("r", &a, 61_000, 61_000).unwrap();
++        assert!(next.input.contains("摘要一") && !next.input.contains("原文0"));
++        s.forget("r", "e0");
++        s.finish(
++            "r",
++            &a,
++            61_001,
++            next.sources,
++            next.input.len(),
++            "撤回后不能出现".into(),
++        );
++        assert!(s.rooms["r"].digest.is_none());
++        assert!(
++            s.prompt("r", &a, 700_000, 700_000, None, "现在", 4096)
++                .is_none()
++        );
++    }
++
++    #[test]
+     fn settings_are_room_local_and_reenabled_memory_is_empty() {
+         let a = Settings {
++            consent: None,
+             epoch: "one".into(),
+             since_ms: 100,
+             max_messages: 2,
+@@ -251,6 +484,7 @@
+     #[test]
+     fn sakana_reply_is_background_for_a_short_answer_and_can_be_forgotten() {
+         let mut settings = Settings {
++            consent: None,
+             epoch: "game".into(),
+             since_ms: 100,
+             max_messages: 2,
+@@ -304,6 +538,7 @@
+     #[test]
+     fn optional_filter_excludes_other_members_and_keeps_sakana_only() {
+         let mut settings = Settings {
++            consent: None,
+             epoch: "e".into(),
+             since_ms: 0,
+             max_messages: 8,
+@@ -322,6 +557,7 @@
+     #[test]
+     fn last_count_and_time_still_apply_when_current_message_was_captured() {
+         let settings = Settings {
++            consent: None,
+             epoch: "last".into(),
+             since_ms: 1,
+             max_messages: 1,
+diff --git a/src/bot/tavern_disclosure.rs b/src/bot/tavern_disclosure.rs
+--- a/src/bot/tavern_disclosure.rs
++++ b/src/bot/tavern_disclosure.rs
+@@ -247,7 +247,7 @@
+         started_at: i64,
+     ) {
+         let room_id = room.room_id().as_str();
+-        let Some(settings) = context_settings(room).await else {
++        let Some(settings) = context_settings(bot, room).await else {
+             if let Ok(mut memory) = self.contexts.lock() {
+                 memory.clear(room_id);
+             }
+@@ -312,7 +312,7 @@
+ }
+ 
+ /// 只看 SDK 本地已同步的房间状态；原生创建者不是本次配置的发送人则不启用。
+-pub(super) async fn context_settings(room: &Room) -> Option<Settings> {
++pub(super) async fn context_settings(bot: &Bot, room: &Room) -> Option<Settings> {
+     if room.state() != RoomState::Joined
+         || !matches!(room.encryption_state(), EncryptionState::Encrypted)
+     {
+@@ -348,13 +348,54 @@
+     if !(1..=20).contains(&max_messages) || !(1..=30).contains(&max_minutes) {
+         return None;
+     }
++    let epoch = state.get("event_id")?.as_str()?;
+     Some(Settings {
+-        epoch: state.get("event_id")?.as_str()?.to_owned(),
++        consent: summary_consent(bot, room, epoch).await,
++        epoch: epoch.to_owned(),
+         since_ms: state.get("origin_server_ts")?.as_i64()?,
+         max_messages,
+         max_minutes,
+         exclude_mentions_to_others: content.get("exclude_mentions_to_others")?.as_bool()?,
+     })
++}
++
++/// 只认原生状态的真实发送人，且要求仍在房内、开启时的上下文和入房事件均未更换。
++/// 此处不根据房主身份推断付款权；计费网关另核对发送人是否为原邀请人。
++async fn summary_consent(bot: &Bot, room: &Room, epoch: &str) -> Option<(String, String)> {
++    let RawAnySyncOrStrippedState::Sync(raw) = room
++        .get_state_event(
++            StateEventType::from("space.pingxingxian.tavern.sakana_summary"),
++            "",
++        )
++        .await
++        .ok()??
++    else {
++        return None;
++    };
++    let state: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
++    if state.pointer("/content/enabled")?.as_bool() != Some(true)
++        || state.pointer("/unsigned/redacted_because").is_some()
++        || state.pointer("/content/context_id")?.as_str()? != epoch
++    {
++        return None;
++    }
++    let sender = OwnedUserId::try_from(state.get("sender")?.as_str()?).ok()?;
++    let (_, join) = joined_after(room, bot.user_id()).await.ok()??;
++    if state.pointer("/content/join_id")?.as_str()? != join.as_str() {
++        return None;
++    }
++    let member = room
++        .get_state_event_static_for_key::<RoomMemberEventContent, _>(&*sender)
++        .await
++        .ok()??;
++    if !matches!(member.deserialize(), Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(member))) if member.content.membership==MembershipState::Join)
++    {
++        return None;
++    }
++    Some((
++        sender.to_string(),
++        state.get("event_id")?.as_str()?.to_owned(),
++    ))
+ }
+ 
+ pub(super) struct MemoryPolicy {

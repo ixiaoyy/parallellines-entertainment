@@ -8,7 +8,7 @@ import AccessibleButton from "../../components/views/elements/AccessibleButton";
 import { getCurrentLanguage } from "../../languageHandler";
 import { type PaidTavernRole, TAVERN_PAID_ROLES } from "./PaidRoles";
 import { isTavernClient } from "./RoomInvites";
-import { SakanaRoomContextControls } from "./SakanaRoomContext";
+import { SakanaRoomContextControls, SakanaSummaryConsent } from "./SakanaRoomContext";
 
 export { TAVERN_PAID_ROLES, loadTavernPaidRoles, useTavernPaidRoles } from "./PaidRoles";
 
@@ -565,6 +565,7 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
     const denied = data ? !data.can_edit && !data.renewable_expires_at : errorCode(error) === "M_TAVERN_FLUX_FORBIDDEN" ||
         errorCode(error) === "M_TAVERN_INVITE_FORBIDDEN" || errorCode(error) === "M_TAVERN_FLUX_WALLET_UNAVAILABLE";
     const savedUnavailable = data?.selected_model_id && !data.options.some(({ id }) => id === data.selected_model_id);
+    const room = client.getRoom(roomId);
     return (
         <BaseDialog title={translated(`${role.shortName} 模型`, `${role.shortName} model`)} onFinished={onFinished}>
             {denied
@@ -587,6 +588,8 @@ function TavernPaidRoleRoomModelDialog({ client, role, roomId, onFinished }: {
                         <AccessibleButton kind="primary" element="button" type="button" disabled={busy || !canSave} onClick={save}>
                             {translated("保存设置", "Save settings")}
                         </AccessibleButton>
+                        {role.id === "sakana" && data.can_edit && room && currentClient(client) &&
+                            <SakanaSummaryConsent client={client} room={room} disabled={busy || canSave} />}
                     </>
                     : <FluxModelLoadStatus error={error} name={role.shortName} reload={reload} />}
             {status && <p role="status">{status}</p>}
