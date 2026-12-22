@@ -38,12 +38,12 @@ jobs:
           [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(uname -m)" == x86_64 ]]
           context=bot/baibot
-          for file in Dockerfile strict-room-mentions.patch .dockerignore; do
+          for file in Dockerfile strict-room-mentions.patch sakana-context.patch sakana-summary.patch .dockerignore; do
             test -f "$context/$file"
             test ! -L "$context/$file"
           done
           # 构建上下文只允许正式配方、补丁及白名单本身，不接角色卡或运行产物。
-          printf '*\n!Dockerfile\n!strict-room-mentions.patch\n' | cmp -s - "$context/.dockerignore"
+          printf '*\n!Dockerfile\n!strict-room-mentions.patch\n!sakana-context.patch\n!sakana-summary.patch\n' | cmp -s - "$context/.dockerignore"
           version="$(sed -n 's/^ENV BAIBOT_VERSION=//p' "$context/Dockerfile")"
           [[ "$version" =~ ^[0-9.]+-tavern\.[0-9]+$ ]]
           tag="$IMAGE:$GITHUB_SHA"
