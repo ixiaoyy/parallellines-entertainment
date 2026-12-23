@@ -355,7 +355,9 @@ def opening_frame(source):
             <link rel="preload" as="font" href="<%= path %>" crossorigin="anonymous"/>
         <% }
     } %>""",
-        """    <style>
+        # 提前建立固定 Matrix 域的匿名连接；具体探测和登录仍由原启动条件决定。
+        """    <link rel="preconnect" href="https://matrix.pingxingxian.space" crossorigin="anonymous">
+    <style>
       #tavern-opening-frame {
         color-scheme: light dark;
         min-block-size: 100%;
