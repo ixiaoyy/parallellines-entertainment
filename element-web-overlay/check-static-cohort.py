@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Reject Element releases whose entry point mixes JS and CSS builds."""
 
+import argparse
 import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
+
+from overlay_patches.browser_icons import package_browser_icons
 
 
 ASSET = re.compile(r"(?:\./)?bundles/([0-9a-f]{20})/([^/]+)\Z")
@@ -48,9 +51,13 @@ def check_index(index):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: check-static-cohort.py /path/to/webapp/index.html")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("index", type=Path, help="built Element entry HTML")
+    parser.add_argument("--package-browser-icons", action="store_true", help="add browser icons to the newly built cohort")
+    args = parser.parse_args()
     try:
-        check_index(Path(sys.argv[1]))
+        if args.package_browser_icons:
+            package_browser_icons(args.index.parent)
+        check_index(args.index)
     except (OSError, ValueError) as error:
         sys.exit(str(error))
