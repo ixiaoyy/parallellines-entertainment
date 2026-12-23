@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from overlay_patches.common import OVERLAY, REVISION, WEB, git, source_file
+from overlay_patches.browser_icons import browser_icons
 from overlay_patches.quiet_chat import quiet_device_status, quiet_session_prompt, room_information, simple_chat_copy
 from overlay_patches.rooms import (
     character_settings, invite_dialog, role_profile_header,
@@ -43,6 +44,7 @@ def plan(source):
                               "SakanaRoomContext.tsx", "SakanaMemoryControl.ts", "TavernRoomNotes.tsx",
                               "WechatBinding.tsx", "TavernCharacters.tsx",
                               "TavernCharacterProfile.ts")}
+    browser_icons(source, replacements, additions)
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
     for filename, name in (("tavern-room.pcss", "_TavernRoom.pcss"),
                            ("tavern-characters.pcss", "_TavernCharacters.pcss"),
