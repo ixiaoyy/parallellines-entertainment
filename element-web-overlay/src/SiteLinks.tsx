@@ -6,6 +6,7 @@ import { Text } from "@vector-im/compound-web";
 import { SpaceButton } from "../../components/views/spaces/SpaceTreeLevel";
 import { getCurrentLanguage } from "../../languageHandler";
 import { isTavernClient } from "./RoomInvites";
+import siteMark from "./SiteMark";
 
 export const TAVERN_SITE_LINKS = [
     { id: "tools", href: "https://tools.pingxingxian.space/", zh: "工具", en: "Tools" },
@@ -13,6 +14,8 @@ export const TAVERN_SITE_LINKS = [
     { id: "forum", href: "https://forum.pingxingxian.space/", zh: "圈子", en: "Community" },
     { id: "chat", href: "https://chat.pingxingxian.space/", zh: "AI 聊天", en: "AI Chat" },
     { id: "wallet", href: "https://api.pingxingxian.space/", zh: "额度钱包", en: "API Wallet" },
+    // 只带固定站点标识，当前房间、邀请和加密消息均不传出。
+    { id: "feedback", href: "https://pingxingxian.space/feedback.html#tavern", zh: "意见反馈", en: "Feedback" },
 ] as const;
 
 const iconPaths = {
@@ -21,6 +24,7 @@ const iconPaths = {
     forum: "M15 13H9l-4 3v-3H3V4h13v9z M9 16v2h6l4 3v-3h2V9h-2",
     chat: "M20 11v5H9l-5 4V6h8 M17 2l1.4 3.6L22 7l-3.6 1.4L17 12l-1.4-3.6L12 7l3.6-1.4z",
     wallet: "M20 8H4V6l13-3v5 M4 8v12h16V8z M20 12h-5v4h5 M17 14h.1",
+    feedback: "M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 3v-3a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM8 9h8m-8 4h5",
 } as const;
 
 function translated(zh: string, en: string): string {
@@ -100,13 +104,9 @@ export function TavernSiteLinks({
 
     return (
         <>
-            <a href="https://pingxingxian.space/" className={linkClass} style={linkStyle}
+            <a href="https://pingxingxian.space/" className={classNames(linkClass, "mx_TavernMainLink")} style={linkStyle}
                 aria-label={homeLabel} title={homeLabel} data-testid="tavern-site-link-main">
-                {/* 站内会话主页用房子，独立站点的入口用跳转箭头。 */}
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M11 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5m-6-8h6v6m0-6-9 9" />
-                </svg>
+                <img src={siteMark} width="24" height="24" alt="" />
                 {!isPanelCollapsed && <Text className="mx_QuickSettingsButton_label" as="span" size="md">{homeLabel}</Text>}
             </a>
             {TAVERN_SITE_LINKS.map((item) => {

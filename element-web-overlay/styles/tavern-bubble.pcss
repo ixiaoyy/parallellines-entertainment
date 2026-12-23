@@ -1,0 +1,495 @@
+/* 微信气质的完整气泡聊天室设计：统一画布、顶栏、气泡、尖角、回执、日期胶囊与悬浮输入区。 */
+
+/* 仅在普通明暗主题下着色；高对比主题与系统强制颜色沿用 Element 原生语义色。 */
+@media (forced-colors: none) {
+    .cpd-theme-light .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="bubble"] {
+        --tavern-bubble-canvas: #f4f4f2;
+        --tavern-bubble-header-bg: rgb(250 249 246 / 88%);
+        --tavern-bubble-divider: rgb(15 23 42 / 7%);
+        --tavern-bubble-accent: #1f9d55;
+        --tavern-bubble-accent-ring: 0 0 0 3px rgb(31 157 85 / 14%);
+        --tavern-bubble-other-bg: #ffffff;
+        --tavern-bubble-other-border: rgb(15 23 42 / 6%);
+        --tavern-bubble-other-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 2px 6px rgb(15 23 42 / 3%);
+        --tavern-bubble-other-hover-shadow: 0 2px 6px rgb(15 23 42 / 8%);
+        --tavern-bubble-self-bg: #a3ea78;
+        --tavern-bubble-self-hover-bg: #97e46a;
+        --tavern-bubble-self-border: rgb(22 101 52 / 10%);
+        --tavern-bubble-self-shadow: 0 1px 2px rgb(22 101 52 / 7%), 0 2px 6px rgb(22 101 52 / 4%);
+        --tavern-bubble-self-hover-shadow: 0 2px 8px rgb(22 101 52 / 14%);
+        --tavern-bubble-self-text: #111c12;
+        --tavern-bubble-self-link: #0a5c36;
+        --tavern-bubble-self-code-bg: rgb(15 23 42 / 8%);
+        --tavern-bubble-reply-bg: rgb(15 23 42 / 4.5%);
+        --tavern-bubble-reply-self-bg: rgb(15 23 42 / 7.5%);
+        --tavern-bubble-avatar-shadow: 0 1px 3px rgb(15 23 42 / 12%);
+        --tavern-bubble-pill-bg: rgb(15 23 42 / 5.5%);
+        --tavern-bubble-reaction-bg: rgb(255 255 255 / 92%);
+        --tavern-bubble-composer-bg: #ffffff;
+        --tavern-bubble-composer-border: rgb(15 23 42 / 10%);
+        --tavern-bubble-composer-shadow: 0 2px 10px rgb(15 23 42 / 5%), 0 1px 2px rgb(15 23 42 / 4%);
+        --tavern-bubble-jump-bg: #ffffff;
+        --tavern-bubble-jump-shadow: 0 4px 14px rgb(15 23 42 / 12%);
+    }
+
+    .cpd-theme-dark .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="bubble"] {
+        --tavern-bubble-canvas: #14161a;
+        --tavern-bubble-header-bg: rgb(22 25 31 / 86%);
+        --tavern-bubble-divider: rgb(255 255 255 / 8%);
+        --tavern-bubble-accent: #34d399;
+        --tavern-bubble-accent-ring: 0 0 0 3px rgb(52 211 153 / 18%);
+        --tavern-bubble-other-bg: #232730;
+        --tavern-bubble-other-border: rgb(255 255 255 / 7%);
+        --tavern-bubble-other-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+        --tavern-bubble-other-hover-shadow: 0 3px 10px rgb(0 0 0 / 38%);
+        --tavern-bubble-self-bg: #245c40;
+        --tavern-bubble-self-hover-bg: #2a6849;
+        --tavern-bubble-self-border: rgb(110 231 183 / 14%);
+        --tavern-bubble-self-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+        --tavern-bubble-self-hover-shadow: 0 3px 10px rgb(0 0 0 / 40%);
+        --tavern-bubble-self-text: #eef9f1;
+        --tavern-bubble-self-link: #86efac;
+        --tavern-bubble-self-code-bg: rgb(0 0 0 / 26%);
+        --tavern-bubble-reply-bg: rgb(255 255 255 / 6%);
+        --tavern-bubble-reply-self-bg: rgb(0 0 0 / 20%);
+        --tavern-bubble-avatar-shadow: 0 1px 3px rgb(0 0 0 / 42%);
+        --tavern-bubble-pill-bg: rgb(255 255 255 / 7%);
+        --tavern-bubble-reaction-bg: rgb(35 39 48 / 92%);
+        --tavern-bubble-composer-bg: #1c2028;
+        --tavern-bubble-composer-border: rgb(255 255 255 / 10%);
+        --tavern-bubble-composer-shadow: 0 2px 12px rgb(0 0 0 / 28%);
+        --tavern-bubble-jump-bg: #232730;
+        --tavern-bubble-jump-shadow: 0 4px 16px rgb(0 0 0 / 44%);
+    }
+
+    :is(.cpd-theme-light, .cpd-theme-dark)
+        .mx_RoomView:not(.mx_RoomView_inCall)
+        .mx_MainSplit_timeline[data-layout="bubble"] {
+        background-color: var(--tavern-bubble-canvas);
+
+        /* 顶栏柔雾玻璃感 + 发丝底边，与暖灰消息画布自然分层。 */
+        .mx_RoomHeader {
+            background-color: var(--tavern-bubble-header-bg);
+            backdrop-filter: blur(12px);
+            border-block-end: 1px solid var(--tavern-bubble-divider);
+        }
+
+        /* 输入区告别冷蓝焦框，改用温润翡翠绿聚焦光晕与纯白悬浮卡片。 */
+        .mx_MessageComposer_wrapper {
+            background-color: var(--tavern-bubble-composer-bg);
+            border-color: var(--tavern-bubble-composer-border);
+            box-shadow: var(--tavern-bubble-composer-shadow);
+
+            &:focus-within {
+                border-color: var(--tavern-bubble-accent);
+                box-shadow: var(--tavern-bubble-composer-shadow), var(--tavern-bubble-accent-ring);
+            }
+        }
+
+        > .mx_MessageComposer .mx_ReplyPreview .mx_ReplyPreview_section {
+            background-color: var(--tavern-bubble-reply-bg);
+            border-radius: 10px;
+            border: 1px solid var(--tavern-bubble-divider);
+        }
+
+        .mx_JumpToBottomButton .mx_JumpToBottomButton_scrollDown {
+            background-color: var(--tavern-bubble-jump-bg);
+            border: 1px solid var(--tavern-bubble-other-border);
+            box-shadow: var(--tavern-bubble-jump-shadow);
+        }
+
+        .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+            .mx_EventTile {
+                --event-tile-bubble-other-background: var(--tavern-bubble-other-bg);
+                --event-tile-bubble-self-background: var(--tavern-bubble-self-bg);
+                --event-tile-bubble-hover-background: transparent;
+            }
+
+            .mx_EventTile:not(.tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+                > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote) {
+                border: 1px solid var(--tavern-bubble-other-border);
+                box-shadow: var(--tavern-bubble-other-shadow);
+            }
+
+            .mx_EventTile:hover:not(.tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+                > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote):not(:has(.mx_EventTile_bigEmoji)) {
+                box-shadow: var(--tavern-bubble-other-hover-shadow);
+            }
+
+            .mx_EventTile.tavern_tile_self:not(.tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+                > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote) {
+                border-color: var(--tavern-bubble-self-border);
+                box-shadow: var(--tavern-bubble-self-shadow);
+                color: var(--tavern-bubble-self-text);
+
+                a {
+                    color: var(--tavern-bubble-self-link);
+                }
+
+                .markdown-body code:not(pre *) {
+                    background-color: var(--tavern-bubble-self-code-bg);
+                    border-color: transparent;
+                }
+            }
+
+            .mx_EventTile.tavern_tile_self:hover:not(.tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+                > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote):not(:has(.mx_EventTile_bigEmoji)) {
+                background-color: var(--tavern-bubble-self-hover-bg);
+                box-shadow: var(--tavern-bubble-self-hover-shadow);
+            }
+
+            /* 保持头像阴影在悬停与选中态稳定，彻底消除原生 3px 白环闪跳。 */
+            .mx_EventTile:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+                > [data-testid="event-tile-slot-avatar"] > *,
+            .mx_EventTile:hover:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+                > [data-testid="event-tile-slot-avatar"] > * {
+                box-shadow: var(--tavern-bubble-avatar-shadow);
+            }
+
+            .mx_ReactionsRow button {
+                background-color: var(--tavern-bubble-reaction-bg);
+                border-color: var(--tavern-bubble-other-border);
+            }
+
+            /* 信息提示与日期分割线统一收为淡灰胶囊。 */
+            .mx_EventTile.tavern_tile_info > .mx_EventTile_line .mx_TextualEvent,
+            :is(.mx_TimelineSeparator, div:has(> hr[role="none"])) > :not(hr) {
+                background: var(--tavern-bubble-pill-bg);
+            }
+        }
+    }
+}
+
+/* 气泡排版几何与交互结构（明暗与高对比模式共用）。 */
+.mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="bubble"] {
+    .mx_MessageComposer_wrapper {
+        border-radius: 16px;
+        margin-block: 6px 12px;
+    }
+
+    .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+        .mx_RoomView_MessageList,
+        .mx_TimelineView_tile {
+            padding-inline: max(var(--tavern-room-edge), calc((100% - var(--tavern-room-measure)) / 2));
+        }
+
+        /* 日期分割线微信化：隐藏左右长横线，改为居中轻胶囊。 */
+        :is(.mx_TimelineSeparator, div:has(> hr[role="none"])) {
+            justify-content: center;
+            margin-block: 20px 8px;
+
+            > hr[role="none"] {
+                display: none;
+            }
+
+            > :not(hr) {
+                padding: 3px 12px;
+                border-radius: 999px;
+                font-size: var(--cpd-font-size-body-xs);
+                line-height: 1.125rem;
+                color: var(--cpd-color-text-secondary);
+            }
+
+            h2 {
+                font-size: var(--cpd-font-size-body-xs);
+                font-weight: var(--cpd-font-weight-medium);
+            }
+        }
+
+        .mx_EventTile {
+            --event-tile-bubble-corner-radius: 10px;
+            --event-tile-bubble-line-height: 1.52rem;
+            --event-tile-bubble-line-max-width: 72%;
+            --event-tile-bubble-margin-inline-start: 50px;
+            --event-tile-bubble-margin-inline-end: 50px;
+            --event-tile-bubble-line-margin-inline-start: 0px;
+            --event-tile-bubble-line-margin-inline-end: 0px;
+
+            margin-inline: var(--event-tile-bubble-margin-inline-start) var(--event-tile-bubble-margin-inline-end);
+            margin-block-start: 16px;
+            margin-block-end: 0;
+        }
+
+        /* 连发消息之间保留清爽呼吸感，不再黏成一堵切角砖墙。 */
+        .mx_EventTile.tavern_tile_continuation {
+            margin-block-start: 6px;
+        }
+
+        .mx_EventTile.tavern_tile_last {
+            margin-block-end: 4px;
+        }
+
+        .mx_EventTile::before {
+            border-radius: 10px;
+        }
+
+        /* 发送者昵称柔和克制，与气泡左缘严格齐平；小人图标同行不跳动。 */
+        .mx_EventTile > [data-testid="event-tile-slot-sender"] {
+            inset-block-start: 0;
+            inset-inline-start: 0;
+            margin-block-end: 4px;
+            font-size: 0.75rem;
+            line-height: 1.25rem;
+            opacity: 0.82;
+        }
+
+        /* 微信式外置微圆角方头像：严丝合缝对齐首行，告别压角与上飘。 */
+        .mx_EventTile:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > [data-testid="event-tile-slot-avatar"] {
+            inset-block-start: 2px;
+            inset-inline-start: -44px;
+            inset-inline-end: auto;
+            border: 0;
+            border-radius: 7px;
+            background: transparent;
+
+            > *,
+            img {
+                border-radius: 7px;
+            }
+        }
+
+        .mx_EventTile.tavern_tile_noSender:not(.tavern_tile_self, .tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > [data-testid="event-tile-slot-avatar"] {
+            inset-block-start: 0;
+        }
+
+        .mx_EventTile.tavern_tile_self:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > [data-testid="event-tile-slot-avatar"] {
+            inset-block-start: 0;
+            inset-inline-start: auto;
+            inset-inline-end: -44px;
+        }
+
+        /* 常规消息气泡：紧贴文字宽度，对称舒展内边距，统一柔和圆角。 */
+        .mx_EventTile:not(.tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+            > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote) {
+            padding: 9px 13px;
+            border-radius: var(--event-tile-bubble-corner-radius);
+            min-height: 36px;
+            box-sizing: border-box;
+            align-items: center;
+        }
+
+        .mx_EventTile_body {
+            overflow-wrap: break-word;
+
+            .markdown-body pre {
+                border-radius: 8px;
+                max-inline-size: 100%;
+            }
+        }
+
+        /* 连续消息与末条消息保持独立圆角，不再硬砍直角。 */
+        .mx_EventTile.tavern_tile_continuation > .mx_EventTile_line,
+        .mx_EventTile.tavern_tile_continuation.tavern_tile_self > .mx_EventTile_line,
+        .mx_EventTile.tavern_tile_self > .mx_EventTile_line,
+        .mx_EventTile.tavern_tile_last > .mx_EventTile_line,
+        .mx_EventTile.tavern_tile_last.tavern_tile_self > .mx_EventTile_line {
+            border-radius: var(--event-tile-bubble-corner-radius);
+        }
+
+        /* 首条常规文本气泡增加微信式指向头像的无接缝小尖角。 */
+        .mx_EventTile:not(.tavern_tile_continuation, .tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+            > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote):not(:has(.mx_EventTile_bigEmoji))::after {
+            content: "";
+            position: absolute;
+            inset-block-start: 14px;
+            inset-inline-start: -4.5px;
+            width: 8px;
+            height: 8px;
+            background: inherit;
+            border-inline-start: 1px solid var(--tavern-bubble-other-border, transparent);
+            border-block-end: 1px solid var(--tavern-bubble-other-border, transparent);
+            border-radius: 1.5px;
+            transform: rotate(45deg);
+            pointer-events: none;
+        }
+
+        .mx_EventTile.tavern_tile_self:not(.tavern_tile_continuation, .tavern_tile_info, .tavern_tile_noBubble, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned, .tavern_tile_between)
+            > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_sticker, .tavern_line_emote):not(:has(.mx_EventTile_bigEmoji))::after {
+            inset-inline-start: auto;
+            inset-inline-end: -4.5px;
+            border-inline-start: 0;
+            border-block-end: 0;
+            border-inline-end: 1px solid var(--tavern-bubble-self-border, transparent);
+            border-block-start: 1px solid var(--tavern-bubble-self-border, transparent);
+        }
+
+        /* 纯大表情脱离气泡背景，像微信大表情一样自由通透。 */
+        .mx_EventTile > .mx_EventTile_line:has(.mx_EventTile_bigEmoji) {
+            background: transparent;
+            border-color: transparent;
+            box-shadow: none;
+            padding: 2px 4px;
+        }
+
+        /* 时间戳轻柔贴在气泡外侧底部，平时低干扰、悬停清晰，绝不撑宽短气泡。 */
+        .mx_EventTile:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_image, .tavern_line_sticker, .tavern_line_emote)
+            > [data-testid="event-tile-slot-timestamp"] > * {
+            inset-block-end: 2px;
+            inset-inline-start: calc(100% + 8px);
+            inset-inline-end: auto;
+            padding: 0;
+            opacity: 0.45;
+            pointer-events: none;
+        }
+
+        .mx_EventTile.tavern_tile_self:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_image, .tavern_line_sticker, .tavern_line_emote)
+            > [data-testid="event-tile-slot-timestamp"] > * {
+            inset-inline-start: auto;
+            inset-inline-end: calc(100% + 8px);
+        }
+
+        .mx_EventTile:hover > .mx_EventTile_line > [data-testid="event-tile-slot-timestamp"] > *,
+        .mx_EventTile:focus-within > .mx_EventTile_line > [data-testid="event-tile-slot-timestamp"] > * {
+            opacity: 0.9;
+        }
+
+        /* 悬浮操作栏贴紧气泡上方边缘，不遮挡气泡内容。 */
+        .mx_EventTile > .mx_EventTile_line > [data-testid="event-tile-slot-actionBar"] {
+            inset-block-start: -32px;
+        }
+
+        /* 图片与媒体气泡保持干净圆角与投影，去掉多余右侧内边距。 */
+        .mx_EventTile > .mx_EventTile_line.tavern_line_media {
+            border-radius: var(--event-tile-bubble-corner-radius);
+
+            .mx_MediaBody {
+                padding-inline-end: 0 !important;
+                border-radius: var(--event-tile-bubble-corner-radius);
+                overflow: hidden;
+            }
+        }
+
+        /* 气泡内引用块呈现温和内衬卡，和正文层次分明。 */
+        .mx_EventTile.tavern_tile_hasReply > .mx_EventTile_line {
+            align-items: stretch;
+
+            .mx_ReplyChain {
+                margin-block-end: 6px;
+                padding: 5px 8px;
+                border-radius: 6px;
+                border-inline-start: 2px solid var(--tavern-room-rule);
+                background: var(--tavern-bubble-reply-bg, transparent);
+            }
+        }
+
+        .mx_EventTile.tavern_tile_self.tavern_tile_hasReply > .mx_EventTile_line .mx_ReplyChain {
+            background: var(--tavern-bubble-reply-self-bg, transparent);
+        }
+
+        /* 已读回执流式贴在气泡正下方，彻底避免与单行右侧头像重叠或飘在远端空白处。 */
+        .mx_EventTile > [data-testid="event-tile-slot-receipt"] {
+            position: static;
+            display: flex;
+            justify-content: flex-start;
+            margin-block-start: 2px;
+
+            &:empty {
+                display: none;
+            }
+        }
+
+        .mx_EventTile.tavern_tile_self > [data-testid="event-tile-slot-receipt"] {
+            justify-content: flex-end;
+        }
+
+        /* 表情回应胶囊与话题入口紧贴气泡边缘对齐。 */
+        .mx_EventTile > [data-testid="event-tile-slot-footer"] {
+            margin-inline: 0;
+            margin-block: 5px 0;
+        }
+
+        .mx_ReactionsRow button {
+            border-radius: 999px;
+        }
+
+        .mx_EventTile > [data-testid="event-tile-slot-threadInfo"] {
+            margin-inline-start: 0;
+        }
+
+        .mx_EventTile.tavern_tile_self > [data-testid="event-tile-slot-threadInfo"] {
+            margin-inline-start: auto;
+            margin-inline-end: 0;
+        }
+
+        /* 进群/改名等系统提示收为居中的淡色小胶囊。 */
+        .mx_EventTile.tavern_tile_info {
+            justify-content: center;
+            margin-inline: 16px;
+            margin-block: 10px 4px;
+
+            > .mx_EventTile_line {
+                width: auto;
+                min-width: 0;
+                max-width: 100%;
+                padding-inline: 0;
+
+                .mx_TextualEvent {
+                    display: inline-block;
+                    padding: 2px 10px;
+                    border-radius: 999px;
+                    font-size: var(--cpd-font-size-body-xs);
+                }
+            }
+        }
+    }
+}
+
+/* 仅在用户未关闭动态效果时启用细腻微交互。 */
+@media (prefers-reduced-motion: no-preference) {
+    .mx_RoomView:not(.mx_RoomView_inCall) .mx_MainSplit_timeline[data-layout="bubble"] {
+        .mx_MessageComposer_wrapper {
+            transition: border-color 140ms ease, box-shadow 140ms ease;
+        }
+
+        .mx_EventTile > .mx_EventTile_line {
+            transition: background-color 140ms ease, box-shadow 140ms ease;
+        }
+
+        .mx_EventTile > [data-testid="event-tile-slot-avatar"] {
+            transition: transform 120ms ease;
+
+            &:active {
+                transform: scale(0.95);
+            }
+        }
+
+        .mx_EventTile > .mx_EventTile_line > [data-testid="event-tile-slot-timestamp"] > * {
+            transition: opacity 140ms ease;
+        }
+    }
+}
+
+/* 窄屏 / 移动端收紧两侧头像轨道、放大气泡可用宽度，并隐藏常驻外置时间防止越界碰撞。 */
+@container roomview (max-width: 36rem) {
+    .mx_RoomView:not(.mx_RoomView_inCall)
+        .mx_MainSplit_timeline[data-layout="bubble"]
+        .mx_RoomView_messagePanel:not(.mx_RoomView_searchResultsPanel) {
+        .mx_EventTile {
+            --event-tile-bubble-line-max-width: 82%;
+            --event-tile-bubble-margin-inline-start: 42px;
+            --event-tile-bubble-margin-inline-end: 42px;
+        }
+
+        .mx_EventTile:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > [data-testid="event-tile-slot-avatar"] {
+            inset-inline-start: -38px;
+        }
+
+        .mx_EventTile.tavern_tile_self:not(.tavern_tile_info, .tavern_tile_bubbleContainer, .tavern_tile_leftAligned)
+            > [data-testid="event-tile-slot-avatar"] {
+            inset-inline-start: auto;
+            inset-inline-end: -38px;
+        }
+
+        .mx_EventTile:not(:hover, :focus-within)
+            > .mx_EventTile_line:not(.tavern_line_media, .tavern_line_image, .tavern_line_sticker, .tavern_line_emote)
+            > [data-testid="event-tile-slot-timestamp"] > * {
+            opacity: 0;
+        }
+    }
+}

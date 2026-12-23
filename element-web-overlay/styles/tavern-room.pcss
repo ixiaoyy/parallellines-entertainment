@@ -5,6 +5,38 @@
     gap: var(--cpd-space-2x);
 }
 
+/* 返回主站与会话主页用不同图形；收起后仍保持原来一行的高度。 */
+.mx_SpacePanel a.mx_TavernMainLink {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-block-size: 26px;
+
+    img {
+        display: block;
+        flex: none;
+        border-radius: 6px;
+    }
+
+    &:not(.expanded) {
+        inline-size: 32px;
+        justify-content: center;
+    }
+
+    &:not(.expanded):hover {
+        background-color: transparent !important;
+    }
+
+    &:hover img {
+        box-shadow: 0 0 0 2px var(--tavern-ui-selected, currentColor);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--cpd-color-border-focused);
+        outline-offset: 2px;
+    }
+}
+
 /* 仅在普通明暗主题里加色；高对比主题和系统强制颜色沿用 Element 原样。 */
 @media (forced-colors: none) {
     .cpd-theme-light .mx_MatrixChat {

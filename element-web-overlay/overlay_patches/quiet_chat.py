@@ -10,9 +10,13 @@ def room_information(source):
         data,
         'import { useRoomName } from "../../../hooks/useRoomName.ts";',
         'import { useRoomName } from "../../../hooks/useRoomName.ts";\n'
-        'import { TavernRoomNotes } from "../../../utils/tavern-invite/TavernRoomNotes";',
+        'import { TavernRoomNotes } from "../../../utils/tavern-invite/TavernRoomNotes";\n'
+        'import { TAVERN_ORIGIN } from "../../../utils/tavern-invite/pending";',
         relative,
     )
+    # 仅隐藏本站资料面板的通用房间链接；邀请面板签发链接的操作不变。
+    link = '<MenuItem Icon={LinkIcon} label={_t("action|copy_link")} onSelect={vm.onShareRoomClick} />'
+    data = replace_once(data, link, '{globalThis.location?.origin !== TAVERN_ORIGIN && ' + link + '}', relative)
     data = replace_once(
         data,
         '            <RoomTopic room={room} />',
@@ -107,6 +111,41 @@ def quiet_device_status(source):
         '                return { kind: "none" };\n'
         '            }\n'
         '            return {',
+        relative,
+    )
+    return relative, data
+
+
+def bubble_tile_classes(source):
+    """为 EventTileView 透传稳定语义类名，让气泡样式不依赖 CSS Module hash。"""
+    relative = WEB + "viewmodels/room/timeline/event-tile/EventTileViewModel.ts"
+    data = replace_once(
+        source_file(source, relative),
+        '            classNames: EVENT_TILE_VIEW_CLASS_NAMES,',
+        '            classNames: {\n'
+        '                ...EVENT_TILE_VIEW_CLASS_NAMES,\n'
+        '                root: [\n'
+        '                    EVENT_TILE_VIEW_CLASS_NAMES.root,\n'
+        '                    snapshot.root.state.isOwnEvent && "tavern_tile_self",\n'
+        '                    snapshot.root.state.continuation && "tavern_tile_continuation",\n'
+        '                    snapshot.root.state.lastInSection && "tavern_tile_last",\n'
+        '                    snapshot.root.state.info && "tavern_tile_info",\n'
+        '                    snapshot.root.state.noBubble && "tavern_tile_noBubble",\n'
+        '                    snapshot.root.state.bubbleContainer && "tavern_tile_bubbleContainer",\n'
+        '                    snapshot.root.state.leftAlignedBubble && "tavern_tile_leftAligned",\n'
+        '                    snapshot.root.state.alignedBetweenBubbles && "tavern_tile_between",\n'
+        '                    snapshot.root.state.hasReply && "tavern_tile_hasReply",\n'
+        '                    snapshot.root.state.noSender && "tavern_tile_noSender",\n'
+        '                    snapshot.root.state.encryptionFailure && "tavern_tile_utd",\n'
+        '                ].filter(Boolean).join(" "),\n'
+        '                line: [\n'
+        '                    EVENT_TILE_VIEW_CLASS_NAMES.line,\n'
+        '                    snapshot.line.media && "tavern_line_media",\n'
+        '                    snapshot.line.image && "tavern_line_image",\n'
+        '                    snapshot.line.sticker && "tavern_line_sticker",\n'
+        '                    snapshot.line.emote && "tavern_line_emote",\n'
+        '                ].filter(Boolean).join(" "),\n'
+        '            },',
         relative,
     )
     return relative, data

@@ -48,4 +48,6 @@ When reusing, download the unchanged **tavern-element-web** artifact from the **
 
 匹配前端文件的 `main` 推送只触发主站流程，主站核对来源和精确提交，由 GitHub runner 构建一次并直传静态包。不会启动 Synapse 邀请模块发布，不重启服务。手动构建候选仍照常；未设置开关时，推送也仍只生成候选。若触发被拒绝，先核对令牌权限、有效期及主站接收流程，不从本机搬运构建产物。
 
+同一 `main` 推送若改到 `synapse-modules/tavern_invites.py`，同一接收流程另外运行邀请模块发布：保留前像，只按既有动作更新该模块并重启 Synapse。单改该模块不构建 Element；同时改两者时分别核验、分别发布，不取消另一项。这个入口不覆盖角色模块、微信桥、机器人或 Synapse 配置。
+
 自动发布保留上一批入口、资源清单和回退记录。源站核对失败会自动恢复；获准手动回退时，用本次主站工作流的发布脚本执行 `python3 -B tavern_ci_deploy.py --rollback-static <运行编号>-<尝试次数>`，只能恢复当前正在使用的发布，不能覆盖更新版本。发布流程核验静态资源和源站入口，不代替真实登录和发消息验收。

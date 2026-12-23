@@ -343,16 +343,32 @@ def room_list_wechat(source):
         '        }\n'
         '        return () => openTavernWechatBinding(client, room.roomId);\n'
         '    }\n\n'
+        '    // 只在已加入的群聊打开本行设置，房间管理权限仍由原生设置页判断。\n'
+        '    public get onTavernRoomSettings(): (() => void) | undefined {\n'
+        '        const { room, client } = this.props;\n'
+        '        if (!isTavernClient(client) || room.isSpaceRoom() || room.getMyMembership() !== KnownMembership.Join ||\n'
+        '            DMRoomMap.shared().getUserIdForRoomId(room.roomId)) return undefined;\n'
+        '        return () => dispatcher.dispatch({ action: "open_room_settings", room_id: room.roomId });\n'
+        '    }\n\n'
         '    public onCopyRoomLink = (): void => {',
         vm,
     )
+    model = replace_once(model, '        const canCopyRoomLink = !isDm;',
+                         '        const canCopyRoomLink = !isDm && !isTavernClient(client);', vm)
     view_data = replace_once(source_file(source, view), '    onCopyRoomLink: () => void;',
-                             '    onCopyRoomLink: () => void;\n    onWechatBinding?: () => void;', view)
+                             '    onCopyRoomLink: () => void;\n    onTavernRoomSettings?: () => void;\n'
+                             '    onWechatBinding?: () => void;', view)
+    menu_source = replace_once(source_file(source, menu), '    LinkIcon,',
+                               '    LinkIcon,\n    SettingsIcon,', menu)
     menu_data = replace_once(
-        source_file(source, menu),
+        menu_source,
         '            {snapshot.canCopyRoomLink && (',
         '            {vm.onWechatBinding && (\n'
         '                <MenuItem Icon={LinkIcon} label="在微信收发消息" onSelect={vm.onWechatBinding}\n'
+        '                    onClick={(evt) => evt.stopPropagation()} hideChevron={true} />\n'
+        '            )}\n'
+        '            {vm.onTavernRoomSettings && (\n'
+        '                <MenuItem Icon={SettingsIcon} label="房间设置" onSelect={vm.onTavernRoomSettings}\n'
         '                    onClick={(evt) => evt.stopPropagation()} hideChevron={true} />\n'
         '            )}\n'
         '            {snapshot.canCopyRoomLink && (',

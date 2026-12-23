@@ -9,11 +9,10 @@ def startup(source):
     relative = WEB + "vector/index.ts"
     data = source_file(source, relative)
     if os.getenv("VITE_UMAMI_ANALYTICS_ENABLED") == "true":
-        # 授权、房间和邀请地址在任何 URL 改写之前就排除，不加载统计域脚本。
+        # 正式站点的直达房间也接入；授权、邀请和房间具体信息由适配器隔离。
         data = replace_once(
             data, 'require("./localstorage-fix");',
-            '''if (location.href === "https://tavern.pingxingxian.space/" ||
-    location.href === "https://tavern.pingxingxian.space/#/home") {
+            '''if (location.origin === "https://tavern.pingxingxian.space") {
     const script = document.createElement("script");
     script.src = "https://stats.pingxingxian.space/pingx.js";
     script.async = true;
@@ -328,7 +327,7 @@ def opening_frame(source):
     target = WEB + "vector/index.html"
     data = source_file(source, target)
     if os.getenv("VITE_UMAMI_ANALYTICS_ENABLED") == "true":
-        # 仅放行入口适配器和官方脚本；沿用 Element 的连接策略和原有脚本限制。
+        # 仅放行适配器和上一版依赖的官方脚本，允许升级或回退时混用缓存版本。
         data = replace_once(
             data,
             "script-src 'self' 'wasm-unsafe-eval'",

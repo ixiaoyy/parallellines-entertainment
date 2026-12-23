@@ -2,12 +2,13 @@
 """Check/apply the narrowly scoped group chat overlay to a disposable official Element checkout."""
 
 import argparse
+import base64
 from pathlib import Path
 import re
 
 from overlay_patches.common import OVERLAY, REVISION, WEB, git, source_file
 from overlay_patches.browser_icons import browser_icons
-from overlay_patches.quiet_chat import quiet_device_status, quiet_session_prompt, room_information, simple_chat_copy
+from overlay_patches.quiet_chat import bubble_tile_classes, quiet_device_status, quiet_session_prompt, room_information, simple_chat_copy
 from overlay_patches.rooms import (
     character_settings, invite_dialog, role_profile_header,
     room_list_characters, room_list_wechat, space_panel, timeline_characters,
@@ -29,7 +30,7 @@ def plan(source):
         raise ValueError("Tavern overlay target already exists; use a fresh checkout")
     replacements = dict([startup(source), *startup_ui(source), opening_frame(source), *deferred_right_panel(source),
                          ready_view(source), invite_dialog(source), room_information(source), *simple_chat_copy(source),
-                         quiet_device_status(source), *quiet_session_prompt(source),
+                         quiet_device_status(source), *quiet_session_prompt(source), bubble_tile_classes(source),
                          role_profile_header(source), space_panel(source), *room_list_wechat(source),
                          *search_settings(source), *compose_menu(source), *public_directory(source), *profile_shortcuts(source),
                          user_settings_dialog(source), *appearance_settings(source), security_settings(source),
@@ -45,8 +46,14 @@ def plan(source):
                               "WechatBinding.tsx", "TavernCharacters.tsx",
                               "TavernCharacterProfile.ts")}
     browser_icons(source, replacements, additions)
+    # 主站原版小图随脚本一起交付，避免额外跨站请求或漏发独立图片目录。
+    mark = (OVERLAY / "media/main-site-mark.png").read_bytes()
+    additions[directory.relative_to(source) / "SiteMark.ts"] = (
+        b'export default "data:image/png;base64,' + base64.b64encode(mark) + b'";\n'
+    )
     # 原生构建会重新索引 _*.pcss，不能手改生成的 _components.pcss。
     for filename, name in (("tavern-room.pcss", "_TavernRoom.pcss"),
+                           ("tavern-bubble.pcss", "_TavernBubble.pcss"),
                            ("tavern-characters.pcss", "_TavernCharacters.pcss"),
                            ("tavern-simple.pcss", "_TavernSimple.pcss")):
         style = Path("apps/web/res/css/views/rooms") / name
